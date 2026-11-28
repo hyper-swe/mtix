@@ -17,7 +17,7 @@ func newDispatcherUnlistCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "unlist <absolute-checkout-path>",
 		Short: "Remove a checkout listing and its enrollment from this host",
-		Long:  "Use the physical checkout path printed by doctor. After unlisting, register an agent from a host shell in the checkout to list a trusted replacement store for local scanning.",
+		Long:  "Use the physical checkout path printed by doctor. After unlisting, register an agent from a host shell in the checkout to list a trusted replacement store for local scanning. Unlist records an unlist audit entry that earlier builds do not read, so after an unlist the host registry is not readable by an older mtix (forward-only: do not roll back the binary after using it). A repeat unlist of the same path reports not found and is safe to ignore.",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !yes {

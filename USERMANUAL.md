@@ -222,7 +222,7 @@ Doctor shows these rows only when they apply:
   from a host shell, using the physical checkout path printed by doctor. This
   removes the old listing and any enrollment for that checkout. Then run
   `mtix agent register <agent-id>` in the checkout to list the new store for
-  local scanning. To keep the previous identity, restore the original store from backup. Reading the identity creates no file next to the store
+  local scanning. Unlist records an unlist audit entry that earlier builds do not read, so after an unlist the host registry is not readable by an older mtix (forward-only: do not roll back the binary after using it). A repeat unlist of the same path reports not found and is safe to ignore. To keep the previous identity, restore the original store from backup. Reading the identity creates no file next to the store
   (no WAL or shm); it tries up to three times, 15 ms apart, before it declines,
   so a busy store is not declined by chance. Run `mtix doctor` again until the
   row is gone.

@@ -100,6 +100,13 @@ func (s *RegistrationService) applyAttach(ctx context.Context, kind string, payl
 		}
 		return s.Routing.State.ListBoardInstance(ctx, row)
 	}
+	if s.Routing.RequireListed {
+		// A passive lane write must not outlive an operator unlist: ErrNotFound stops it before learning.
+		row := oplocal.ListedBoard{Key: s.Routing.Board.Key, Path: s.Routing.Board.Path, StoreInstanceID: s.Routing.StoreInstanceID}
+		if err := s.Routing.State.RefreshListedBoard(ctx, row); err != nil {
+			return err
+		}
+	}
 	loc := oplocal.LaneLocation{Harness: payload.Harness, BoardKey: s.Routing.Board.Key, Root: s.Routing.Board.Path, Path: payload.LanePath}
 	return s.Routing.State.LearnLane(ctx, loc, payload.AgentID)
 }

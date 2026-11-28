@@ -118,6 +118,10 @@ If `glue.store-identity` reports a recreated store, ask the operator to verify
 the replacement. Doctor prints `mtix dispatcher unlist --yes <absolute-checkout-path>`
 with the physical path for the operator to run on the host. After unlisting,
 run `mtix agent register <agent-id>` in the checkout to list the replacement.
+Unlist records an unlist audit entry that earlier builds do not read, so after an
+unlist the host registry is not readable by an older mtix (forward-only: do not
+roll back the binary after using it). A repeat unlist of the same path reports
+not found and is safe to ignore.
 
 Plain `mtix doctor` preserves operator-local files, including stale attach shims
 and records. Use `mtix doctor --fix` for registered shim and glue repairs;

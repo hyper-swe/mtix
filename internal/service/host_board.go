@@ -186,6 +186,11 @@ func (b *HostBoard) pass(ctx context.Context, listed oplocal.ListedBoard) (retEr
 	routing := &AttachRouting{State: b.opts.State, Board: AttachBoard{Key: row.Key, Path: row.Path}, LanePath: row.Path, StoreInstanceID: row.StoreInstanceID, RequireListed: true}
 	registrations := NewRegistrationService(RegistrationDeps{Store: b.opts.Store, Host: b.opts.Host, Clock: b.opts.Clock, Routing: routing})
 	_, drainErr := registrations.DrainAttachPending(ctx, routing.Board)
+	if errors.Is(drainErr, model.ErrNotFound) {
+		// An operator unlisted this checkout (dispatcher unlist, FR-20.4) after the pass began:
+		// no heartbeat, guard or scan for a checkout that is no longer listed.
+		return fmt.Errorf("checkout was unlisted during the pass: %w", drainErr)
+	}
 	beatErr := b.opts.Store.RecordDispatcherHeartbeat(ctx, sqlite.DispatcherHeartbeat{HostID: b.opts.Host.HostID, UID: b.opts.Host.UID, PID: b.opts.PID, Version: b.opts.Host.Version, Protocol: b.opts.Host.Protocol, SeenAt: b.opts.Clock().UTC().Format(time.RFC3339Nano)})
 	effectsErr := b.effects(ctx, row)
 	// Check even on an empty candidate set: Scan itself has no pass when no registrations exist.

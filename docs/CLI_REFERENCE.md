@@ -884,7 +884,7 @@ uninstall the per-user experimental dispatcher service
 
 Remove a checkout listing and its enrollment from this host
 
-Use the physical checkout path printed by doctor. After unlisting, register an agent from a host shell in the checkout to list a trusted replacement store for local scanning.
+Use the physical checkout path printed by doctor. After unlisting, register an agent from a host shell in the checkout to list a trusted replacement store for local scanning. Unlist records an unlist audit entry that earlier builds do not read, so after an unlist the host registry is not readable by an older mtix (forward-only: do not roll back the binary after using it). A repeat unlist of the same path reports not found and is safe to ignore.
 
 ### Flags
 

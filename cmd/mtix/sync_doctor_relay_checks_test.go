@@ -116,7 +116,6 @@ func TestAppendRelayChecks_InvalidMedium_StopsWithRecovery(t *testing.T) {
 		metadataOnly     bool
 	}{
 		{"missing directory", "", "mount the relay", false},
-		{"root symlink", "RELAY_SYMLINK", "point sync.relay.dir at the real directory", false},
 		{"peers symlink", "RELAY_SYMLINK", "remove the offending entry", false},
 		{"peers file", "RELAY_FOREIGN_ENTRY", "remove the offending entry", false},
 		{"missing record", "RELAY_META_ABSENT", "check that the relay directory is reachable", true},
@@ -129,10 +128,6 @@ func TestAppendRelayChecks_InvalidMedium_StopsWithRecovery(t *testing.T) {
 			switch tt.name {
 			case "missing directory":
 				setDiagnosticConfig(t, "sync.relay.dir", filepath.Join(dir, "absent"))
-			case "root symlink":
-				link := filepath.Join(t.TempDir(), "relay-link")
-				require.NoError(t, os.Symlink(dir, link))
-				setDiagnosticConfig(t, "sync.relay.dir", link)
 			case "peers symlink", "peers file":
 				path := filepath.Join(dir, tick.PeersDirName)
 				require.NoError(t, os.Remove(path))

@@ -170,14 +170,20 @@ type exportSession struct {
 }
 
 // sortForChecksum puts the nodes (by id) and the dependencies (by their
-// endpoints) in the canonical order the export checksum hashes (FR-7.8).
+// endpoints, then type) in the canonical order the export checksum hashes
+// (FR-7.8). The order is total: a dependency is keyed by (from_id, to_id,
+// dep_type), so no two compare equal and the unstable sort cannot reorder ties,
+// whatever order the dependencies arrive in.
 func sortForChecksum(nodes []exportNode, deps []exportDep) {
 	sort.Slice(nodes, func(i, j int) bool { return nodes[i].ID < nodes[j].ID })
 	sort.Slice(deps, func(i, j int) bool {
 		if deps[i].FromID != deps[j].FromID {
 			return deps[i].FromID < deps[j].FromID
 		}
-		return deps[i].ToID < deps[j].ToID
+		if deps[i].ToID != deps[j].ToID {
+			return deps[i].ToID < deps[j].ToID
+		}
+		return deps[i].DepType < deps[j].DepType
 	})
 }
 

@@ -153,7 +153,14 @@ func requireRelay() (string, error) {
 	if dir == "" {
 		return "", fmt.Errorf("no relay configured; run `mtix config set sync.relay.dir <path>`")
 	}
-	return dir, nil
+	// The root may be a symlink (MTIX-321): resolve it once here, so every
+	// command that opens, exports to, ingests from or reports on the relay
+	// works under the real path.
+	resolvedDir, err := segment.ResolveRoot(dir)
+	if err != nil {
+		return "", err
+	}
+	return resolvedDir, nil
 }
 
 // openRelayStack builds this peer's publisher and ingestor.

@@ -96,6 +96,14 @@ func Open(cfg StackConfig) (*Stack, error) {
 		log = slog.Default()
 	}
 
+	// The root may be a symlink (MTIX-321): resolve it once and work under
+	// the real path, so a link retargeted later cannot redirect this stack.
+	root, err := segment.ResolveRoot(cfg.RelayDir)
+	if err != nil {
+		return nil, fmt.Errorf("relay stack: %w", err)
+	}
+	cfg.RelayDir = root
+
 	doc, err := metadata.Read(cfg.RelayDir)
 	if err != nil {
 		return nil, err

@@ -3704,6 +3704,7 @@ mtix refuses such filesystems at open regardless.
 
 Useful to know:
 
+- **The relay root may be a symlink.** `sync.relay.dir` can be a symlink, for example to a mounted drive. Every relay command (`tick`, the daemon relay phase, `republish`, `reset-peer`, `clone --export`, `status`, ingest) resolves it once and works under the resolved real path, and `mtix sync doctor` (also `--json`) reports an INFO `relay root` row naming that real path instead of failing. Symlinks below the root (`peers/`, `peers/<peer-id>/`, `peers/<peer-id>/segments/`, `bootstrap/`) are still refused with `RELAY_SYMLINK`; mtix never follows them.
 - **A relay and a hub can both be configured.** The gateway publishes events
   it pulled from the hub on its next relay pass. Its next hub push sends
   newly ingested relay events with their original IDs. If that push fails,

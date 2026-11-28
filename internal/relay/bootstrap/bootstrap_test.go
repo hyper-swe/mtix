@@ -571,3 +571,22 @@ func TestExportSnapshot_SymlinkedRelayRoot_IsFollowed(t *testing.T) {
 	require.FileExists(t, res.Path)
 	require.FileExists(t, filepath.Join(target, bootstrap.DirName, filepath.Base(res.Path)))
 }
+
+// TestExportSnapshot_SymlinkedRelayRoot_WritesUnderRealPath is MTIX-321:
+// a relay root that is a symlink is accepted and the snapshot path names
+// the resolved real directory.
+func TestExportSnapshot_SymlinkedRelayRoot_WritesUnderRealPath(t *testing.T) {
+	realDir := t.TempDir()
+	wantReal, err := filepath.EvalSymlinks(realDir)
+	require.NoError(t, err)
+	link := filepath.Join(t.TempDir(), "relay-link")
+	require.NoError(t, os.Symlink(realDir, link))
+	st := newStore(t)
+	seedNodes(t, st, 1)
+
+	res, err := bootstrap.ExportSnapshot(context.Background(), exportReq(link, st))
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join(wantReal, bootstrap.DirName), filepath.Dir(res.Path))
+	_, err = os.Stat(res.Path)
+	require.NoError(t, err)
+}

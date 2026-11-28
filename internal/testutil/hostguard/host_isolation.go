@@ -14,13 +14,15 @@
 //
 // Stale scratch sweep (MTIX-322): a test binary killed by a timeout panic, the
 // OOM killer or a loop cancel never runs its cleanup and leaks its mtix-host-*
-// root, which can fill a small scratch tmpfs. Each new root records its owner
-// (pid and, on Linux, the /proc start time) in a .owner marker. Before creating
-// a root, setup removes sibling mtix-host-* directories of the same scratch base
-// whose owner no longer runs (or whose pid was reused), and marker-less ones
-// older than 6 hours. Removal is os.Root-scoped, never follows symlinks, never
-// leaves the base and never touches the current process's own root. A sweep
-// error is written to stderr and never fails the test.
+// root, which can fill a small scratch tmpfs. Each new root encodes its owner in
+// its name, mtix-host-<pid>-<starttime>-<random> (starttime is the Linux /proc
+// start time, 0 where unknown); no file is added inside the root. Before
+// creating a root, setup removes sibling mtix-host-* directories of the same
+// scratch base whose owner no longer runs (or whose pid was reused), and ones
+// whose name does not encode an owner (the old format) once older than 6 hours.
+// Removal is os.Root-scoped, never follows symlinks, never leaves the base and
+// never touches the current process's own root. A sweep error is written to
+// stderr and never fails the test.
 package hostguard
 
 import (
@@ -148,11 +150,10 @@ func newLayout(base string) (Layout, error) {
 		return Layout{}, fmt.Errorf("resolve scratch base %s: %w", base, err)
 	}
 	sweepStaleScratch(resolved)
-	root, err := os.MkdirTemp(resolved, scratchPrefix)
+	root, err := os.MkdirTemp(resolved, scratchPattern())
 	if err != nil {
 		return Layout{}, fmt.Errorf("create scratch root: %w", err)
 	}
-	markOwner(root)
 	l := Layout{Root: root, Home: filepath.Join(root, "home"), Tmp: filepath.Join(root, "tmp")}
 	l.Config = filepath.Join(l.Home, "operator")
 	for _, dir := range []string{l.Home, l.Config, l.Tmp} {

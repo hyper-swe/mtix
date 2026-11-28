@@ -32,5 +32,5 @@ func ProcessStartForTest(pid int) string { return processStart(pid) }
 // ParseStartTimeForTest exposes the /proc stat parser.
 func ParseStartTimeForTest(stat string) string { return parseStartTime(stat) }
 
-// OwnerMarkerNameForTest names the marker file.
-const OwnerMarkerNameForTest = ownerMarkerName
+// ParseOwnerNameForTest exposes the scratch-root name parser.
+func ParseOwnerNameForTest(name string) (int, string, bool) { return parseOwnerName(name) }

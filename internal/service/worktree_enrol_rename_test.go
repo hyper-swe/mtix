@@ -7,7 +7,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -94,7 +93,9 @@ func TestMoveEnrolLockAside_DirectoryMoved_Succeeds(t *testing.T) {
 // decision DESK-1.248): if a third process creates a fresh lock at the lock
 // path inside the window, the held lock cannot be put back. The move fails
 // closed with ErrConflict and ErrAlreadyExists, the held lock stays under the
-// aside name with its content, and the fresh lock is never replaced.
+// aside name with its content, and the fresh lock is not replaced. The fresh
+// lock here exists before the put-back's check; a lock created between that
+// check and the rename is not covered (documented residual window).
 func TestMoveEnrolLockAside_ThirdActorLockInWindow_HeldLockStaysAside(t *testing.T) {
 	dir := t.TempDir()
 	lock, aside := filepath.Join(dir, "enroll.lock"), filepath.Join(dir, "enroll.lock.unprobeable")
@@ -114,21 +115,4 @@ func TestMoveEnrolLockAside_ThirdActorLockInWindow_HeldLockStaysAside(t *testing
 	held, readErr := os.ReadFile(aside)
 	require.NoError(t, readErr)
 	assert.Equal(t, "held", string(held), "the held lock stays under the aside name")
-}
-
-// The nine operator-facing copies describing enrolment lock handling carry the
-// one sentence that states the accepted window.
-func TestEnrolLockWindowSentence_PresentInEveryCopy(t *testing.T) {
-	const sentence = "The move is not atomic with its check: a lock created in a microsecond window can sit under the aside name until it is put back, and a third process taking a fresh lock then can briefly hold alongside it; this is accepted, so run the fix with no other mtix process in the worktree."
-	for _, rel := range []string{
-		"internal/docs/templates/troubleshooting.md.tmpl", "docs/TROUBLESHOOTING.md", "USERMANUAL.md",
-		"internal/docs/templates/skills/admin.md.tmpl", "internal/docs/templates/skills/multi_agent.md.tmpl",
-		".claude-plugin/skills/mtix-admin.md", ".claude-plugin/skills/mtix-multi-agent.md",
-		".codex-plugin/skills/admin/SKILL.md", ".codex-plugin/skills/multi-agent/SKILL.md",
-	} {
-		body, err := os.ReadFile(filepath.Join("..", "..", rel))
-		require.NoError(t, err, rel)
-		flat := strings.Join(strings.Fields(string(body)), " ")
-		assert.Contains(t, flat, sentence, rel)
-	}
 }

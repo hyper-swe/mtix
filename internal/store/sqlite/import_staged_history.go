@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+
+	"github.com/hyper-swe/mtix/internal/format"
 )
 
 // The history half of DryRunStaged (MTIX-2.3.2.3.1, FR-7.8): it counts the
@@ -22,7 +24,7 @@ import (
 // historyEventKey is the stage_hist event key of e: the hex of the task uid, the
 // event id and the field, which the store holds once (idx_task_history_event).
 func historyEventKey(e exportHistoryEntry) string {
-	return fmt.Sprintf("%x:%x:%x", e.TaskUID, e.EventID, e.Field)
+	return fmt.Sprintf("%x:%x:%x", e.TaskUID, format.EventID(e.EventID), e.Field)
 }
 
 // countHistoryEntries counts the history entries of the staged file (on its
@@ -200,7 +202,7 @@ func (st *StagedExport) collapsedAway(ctx context.Context, e exportHistoryEntry)
 	var n int
 	var smallest sql.NullString
 	if err := st.db.QueryRowContext(ctx, stagedHistGroupSQL, evk).Scan(&n, &smallest); err != nil {
-		return false, fmt.Errorf("count the entries of history event %s: %w", e.EventID, err)
+		return false, fmt.Errorf("count the entries of history event %s: %w", format.EventID(e.EventID), err)
 	}
 	if n < 2 {
 		return false, nil
@@ -216,7 +218,7 @@ func (st *StagedExport) collapsedAway(ctx context.Context, e exportHistoryEntry)
 func (st *StagedExport) groupDiffers(ctx context.Context, evk string, e exportHistoryEntry) (differs bool, err error) {
 	rows, queryErr := st.db.QueryContext(ctx, stagedHistGroupRestSQL, evk, e.ID)
 	if queryErr != nil {
-		return false, fmt.Errorf("read the entries of history event %s: %w", e.EventID, queryErr)
+		return false, fmt.Errorf("read the entries of history event %s: %w", format.EventID(e.EventID), queryErr)
 	}
 	defer func() { err = afterClose(rows.Close(), "staged history event", err) }()
 	for rows.Next() {
@@ -233,7 +235,7 @@ func (st *StagedExport) groupDiffers(ctx context.Context, evk string, e exportHi
 		}
 	}
 	if rowsErr := rows.Err(); rowsErr != nil {
-		return false, fmt.Errorf("read the entries of history event %s: %w", e.EventID, rowsErr)
+		return false, fmt.Errorf("read the entries of history event %s: %w", format.EventID(e.EventID), rowsErr)
 	}
 	return false, nil
 }

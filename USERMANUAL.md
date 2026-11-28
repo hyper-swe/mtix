@@ -3673,6 +3673,8 @@ mtix daemon
 
 If a peer's newest segment is empty or has a partial header, the reader retries it on the next poll. Once a later segment from that peer is visible, the earlier segment is sealed. An incomplete header there stalls ingest for that peer with `RELAY_SEGMENT_CORRUPT`, even if the later segment is complete. If the complete header of that sealed segment arrives later, it clears on the next tick without a republish or a clone. A publisher killed while it was creating a segment file leaves a newest segment with an incomplete header and no record; on restart the publisher replaces that file itself under the same segment number (a segment holding records is never touched), so no operator step is needed and a reader that already saw the short file retries it and converges once. Short content that does not begin like a segment header is not replaced and still stops the publisher with an error naming the file.
 
+Only one publisher acts for a store at a time (FR-21 §6.2a): the daemon tick, the on-commit trigger, `mtix sync relay tick`, `mtix sync doctor` and `mtix sync relay reset-peer` all take the per-store lock `.mtix/data/relay-publish.lock` from the cursor read to the cursor advance. A command that finds it held waits a few seconds, then reports `relay publish lock is held by another publisher` and publishes nothing; run it again. Never delete the lock file.
+
 **Fresh late joiner (no local tasks).** On an existing peer, run `mtix sync relay tick` and `mtix sync relay clone --export` to publish a current bootstrap snapshot. In a fresh empty directory on the joining peer, use the same project prefix and a NEW peer id (never reuse an id whose store was lost). Ask the user to copy every relay key epoch file from the existing project's `.mtix/relay/keys/` to the new project's `.mtix/relay/keys/` out of band, after `init`: directory mode 0700, files mode 0600; never print keys or copy them through the relay. Before cloning, stop any daemon in the new project. Reusing the id of a lost store makes publishing stop with `RELAY_PUBLISHER_DIVERGED`. A relay made with `--no-auth` has no key files to copy, so skip the key step for it.
 
 Do not run `mtix sync relay attach` in this sequence, before or after clone. It checks local history against the relay's recorded history, refuses an empty project with `RELAY_NO_SHARED_PROJECT`, and importing a snapshot does not establish that history anchor. Clone and tick work without attach. The `RELAY_NO_SHARED_PROJECT` hint points to this clone-first join; preserve any existing project and use a fresh empty directory. For a relay initialized with `--no-auth`, the warning says “Every peer must set sync.relay.require_auth=false”: on every peer run `mtix config set sync.relay.require_auth false` before clone or tick. This setting does not require attach.
@@ -3756,6 +3758,7 @@ sequence above: initialize the project, choose a NEW peer id, install keys,
 set the relay directory, clone, then tick. Never reuse the old publisher id
 with a new store: its journal no longer matches that id's published stream,
 so publishing can stop with `RELAY_PUBLISHER_DIVERGED`.
+
 
 Run a final `mtix sync relay tick` at the end of every session, before the
 store is lost: work that was never published leaves the machine only through

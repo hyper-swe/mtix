@@ -114,6 +114,11 @@ and project administration via the Model Context Protocol.
 
 ## Health diagnostics
 
+If `glue.store-identity` reports a recreated store, ask the operator to verify
+the replacement. Doctor prints `mtix dispatcher unlist --yes <absolute-checkout-path>`
+with the physical path for the operator to run on the host. After unlisting,
+run `mtix agent register <agent-id>` in the checkout to list the replacement.
+
 Plain `mtix doctor` preserves operator-local files, including stale attach shims
 and records. Use `mtix doctor --fix` for registered shim and glue repairs;
 other commands retain automatic attach refresh.

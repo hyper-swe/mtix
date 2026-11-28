@@ -281,10 +281,12 @@ Doctor shows these rows only when they apply:
   process clears on its own; a lone `mtix.db-wal` or `mtix.db-shm` file left
   behind by a crash goes away after any normal mtix command (for example `mtix
   doctor`), which replays it. (3) Both identities exist and differ (the store
-  was recreated or replaced, for example rebuilt from an export): no mtix
-  command re-lists a board under a new store identity, so put the original
-  store file (`.mtix/data/mtix.db`) back from a backup or from the previous
-  copy of the checkout. Reading the identity creates no file next to the store
+  was recreated or replaced, for example rebuilt from an export). If the
+  operator trusts the replacement, run `mtix dispatcher unlist --yes <absolute-checkout-path>`
+  from a host shell, using the physical checkout path printed by doctor. This
+  removes the old listing and any enrollment for that checkout. Then run
+  `mtix agent register <agent-id>` in the checkout to list the new store for
+  local scanning. To keep the previous identity, restore the original store from backup. Reading the identity creates no file next to the store
   (no WAL or shm); it tries up to three times, 15 ms apart, before it declines,
   so a busy store is not declined by chance. Run `mtix doctor` again until the
   row is gone.

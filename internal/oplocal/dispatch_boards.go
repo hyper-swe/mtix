@@ -121,6 +121,16 @@ func validEnrollmentMode(mode string) bool {
 // ListBoardInstance binds routing to a locally observed store creation identity.
 // The legacy ListBoard call never erases an existing binding.
 func (s *State) ListBoardInstance(ctx context.Context, row ListedBoard) error {
+	return s.writeListing(ctx, row, true)
+}
+
+// RefreshListedBoard updates an existing listing. A passive worker that raced
+// with an operator unlisting the checkout cannot insert the checkout again.
+func (s *State) RefreshListedBoard(ctx context.Context, row ListedBoard) error {
+	return s.writeListing(ctx, row, false)
+}
+
+func (s *State) writeListing(ctx context.Context, row ListedBoard, allowInsert bool) error {
 	if !validRoutingBoard(row.Key) || !cleanAbsolute(row.Path) || (row.StoreInstanceID != "" && !validRoutingBoard(row.StoreInstanceID)) {
 		return invalid("listed board identity or path is invalid")
 	}
@@ -129,18 +139,25 @@ func (s *State) ListBoardInstance(ctx context.Context, row ListedBoard) error {
 		if err != nil {
 			return err
 		}
-		for i, old := range b.Listed {
-			if old.Path == row.Path {
-				if err := updateListedBoard(&b, i, row); err != nil {
-					return err
-				}
-				return s.WriteJSON("boards", b)
-			}
+		if err := b.applyListing(row, allowInsert); err != nil {
+			return err
 		}
-		b.Listed = append(b.Listed, row)
-		sort.Slice(b.Listed, func(i, j int) bool { return b.Listed[i].Path < b.Listed[j].Path })
 		return s.WriteJSON("boards", b)
 	})
+}
+
+func (b *DispatchBoards) applyListing(row ListedBoard, allowInsert bool) error {
+	for i, old := range b.Listed {
+		if old.Path == row.Path {
+			return updateListedBoard(b, i, row)
+		}
+	}
+	if !allowInsert {
+		return fmt.Errorf("checkout is no longer listed: %w", model.ErrNotFound)
+	}
+	b.Listed = append(b.Listed, row)
+	sort.Slice(b.Listed, func(i, j int) bool { return b.Listed[i].Path < b.Listed[j].Path })
+	return nil
 }
 
 // updateListedBoard permits the initial fallback identity to acquire its committed board id.

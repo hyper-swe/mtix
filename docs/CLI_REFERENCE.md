@@ -805,6 +805,7 @@ Task Scheduler and foreground runs do not exit to self-restart after upgrades.
 - `status` — status the per-user experimental dispatcher service
 - `stop` — stop the per-user experimental dispatcher service
 - `uninstall` — uninstall the per-user experimental dispatcher service
+- `unlist <absolute-checkout-path>` — Remove a checkout listing and its enrollment from this host
 ---
 
 ## install
@@ -875,6 +876,21 @@ stop the per-user experimental dispatcher service
 **Usage:** `uninstall`
 
 uninstall the per-user experimental dispatcher service
+---
+
+## unlist
+
+**Usage:** `unlist <absolute-checkout-path>`
+
+Remove a checkout listing and its enrollment from this host
+
+Use the physical checkout path printed by doctor. After unlisting, register an agent from a host shell in the checkout to list a trusted replacement store for local scanning.
+
+### Flags
+
+| Flag | Short | Description | Default |
+|------|-------|-------------|---------|
+| `--yes` |  | Confirm removal of the named checkout's listing and enrollment | false |
 ---
 
 ## docs

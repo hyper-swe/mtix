@@ -29,6 +29,8 @@ type AttachRouting struct {
 	Board           AttachBoard
 	LanePath        string
 	StoreInstanceID string
+	// RequireListed binds passive glue and dispatcher work to an existing host listing.
+	RequireListed bool
 }
 
 // AttachPendingStore is the service's narrow persistence contract.
@@ -92,10 +94,11 @@ func (s *RegistrationService) recordAttach(ctx context.Context, req RegisterSess
 
 func (s *RegistrationService) applyAttach(ctx context.Context, kind string, payload pendingLane) error {
 	if kind == "list" {
-		if s.Routing.StoreInstanceID != "" {
-			return s.Routing.State.ListBoardInstance(ctx, oplocal.ListedBoard{Key: s.Routing.Board.Key, Path: s.Routing.Board.Path, StoreInstanceID: s.Routing.StoreInstanceID})
+		row := oplocal.ListedBoard{Key: s.Routing.Board.Key, Path: s.Routing.Board.Path, StoreInstanceID: s.Routing.StoreInstanceID}
+		if s.Routing.RequireListed {
+			return s.Routing.State.RefreshListedBoard(ctx, row)
 		}
-		return s.Routing.State.ListBoard(ctx, s.Routing.Board.Key, s.Routing.Board.Path)
+		return s.Routing.State.ListBoardInstance(ctx, row)
 	}
 	loc := oplocal.LaneLocation{Harness: payload.Harness, BoardKey: s.Routing.Board.Key, Root: s.Routing.Board.Path, Path: payload.LanePath}
 	return s.Routing.State.LearnLane(ctx, loc, payload.AgentID)

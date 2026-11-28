@@ -7,6 +7,7 @@ import * as api from "../api";
 import { useProjectOptional } from "../contexts/ProjectContext";
 import { ProgressBar } from "./ProgressBar";
 import { StatusIcon } from "./StatusIcon";
+import { progressPercent } from "../utils/progressPercent";
 import type { Status } from "../types";
 
 interface DashboardViewProps {
@@ -137,7 +138,7 @@ export function DashboardView({ onNavigate: _onNavigate }: DashboardViewProps) {
                   backgroundColor: STATUS_COLORS[status] ?? "var(--color-border)",
                   transition: "width 300ms ease",
                 }}
-                title={`${status}: ${count} (${Math.round(pct)}%)`}
+                title={`${status}: ${count} (${progressPercent(count / totalNodes)}%)`}
               />
             );
           })}

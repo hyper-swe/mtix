@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"os"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -204,19 +206,45 @@ func StatusIcon(status string) string {
 	}
 }
 
-// ProgressPercent renders a 0..1 progress as a whole percent. A value below 1.0
-// never renders as 100%: rounding would show a parent complete while work
-// remains (MTIX-294, FR-5.8), so it is shown as 99%.
-func ProgressPercent(progress float64) string {
-	pct := fmt.Sprintf("%.0f", progress*100)
-	if progress < 1.0 && pct == "100" {
-		pct = "99"
+// progressFloorEpsilon absorbs binary representation error in p*100, so an
+// exact decimal such as 0.29 (28.999999999999996 as a float) still floors to 29.
+const progressFloorEpsilon = 1e-9
+
+// ProgressPercentValue floors a 0..1 progress to a whole percent in 0..100.
+// Partial work never rounds up: 100 only when progress >= 1, otherwise the
+// floor capped at 99, so 200/201 reads 99 and 2/3 reads 66 (MTIX-296, FR-5.7,
+// MTIX-294). NaN, negative and zero read 0; a value above 1 reads 100.
+func ProgressPercentValue(progress float64) int {
+	if math.IsNaN(progress) || progress <= 0 {
+		return 0
 	}
-	return pct + "%"
+	if progress >= 1 {
+		return 100
+	}
+	pct := int(math.Floor(progress*100 + progressFloorEpsilon))
+	if pct > 99 {
+		return 99
+	}
+	return pct
 }
 
-// ProgressBar returns a Unicode progress bar string.
+// ProgressPercent renders a 0..1 progress as a whole percent label ("99%").
+// It floors via ProgressPercentValue, the single CLI rounding rule, so a
+// parent with open work never reads 100% (MTIX-296, MTIX-294, FR-5.7).
+func ProgressPercent(progress float64) string {
+	return strconv.Itoa(ProgressPercentValue(progress)) + "%"
+}
+
+// ProgressBar returns a Unicode progress bar string. The percent text comes
+// from ProgressPercent, so it floors like every other CLI surface (MTIX-296).
 func ProgressBar(progress float64, width int) string {
+	// Clamp before the float-to-int conversion: NaN and +/-Inf convert to an
+	// implementation-defined integer that could draw a wrong bar.
+	if math.IsNaN(progress) || progress < 0 {
+		progress = 0
+	} else if progress > 1 {
+		progress = 1
+	}
 	filled := int(progress * float64(width))
 	if filled > width {
 		filled = width

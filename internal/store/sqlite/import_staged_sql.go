@@ -26,6 +26,9 @@ const (
 	// One live node by id (primary key).
 	liveNodeByIDSQL = exportNodeSelectSQL + ` WHERE id = ?`
 
+	// The content hash of one live node, NULL or not (primary key).
+	liveNodeHashSQL = `SELECT content_hash FROM nodes WHERE id = ?`
+
 	// A page of the live dependencies after a key, in key order (the primary key).
 	liveDepPageSQL = `SELECT from_id, to_id, dep_type, created_at FROM dependencies
 		WHERE (from_id, to_id, dep_type) > (?, ?, ?) ORDER BY from_id, to_id, dep_type LIMIT ?`
@@ -33,9 +36,22 @@ const (
 	// One live dependency (primary key).
 	liveDepSQL = `SELECT 1 FROM dependencies WHERE from_id = ? AND to_id = ? AND dep_type = ?`
 
-	// The history of one task, oldest first (index idx_task_history_uid_ts).
-	liveHistoryOfSQL = `SELECT entry_id, task_uid, ts, actor, origin, kind, field, old_value, new_value, event_id
-		FROM task_history WHERE task_uid = ? ORDER BY ts, entry_id`
+	// livePageRows placeholders (TestStagedQueries_MarksMatchThePage), bound to
+	// the history keys of a page of nodes, the unused ones NULL.
+	liveKeyMarks = `?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,` +
+		`?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?`
+
+	// The history of the tasks of a page of nodes, by task and oldest first (one
+	// probe of idx_task_history_uid_ts per key).
+	liveHistoryPageSQL = `SELECT entry_id, task_uid, ts, actor, origin, kind, field, old_value, new_value, event_id
+		FROM task_history WHERE task_uid IN (` + liveKeyMarks + `) ORDER BY task_uid, ts, entry_id`
+
+	// Which of the keys are the uid of a node after an id (the partial uid index,
+	// which needs uid <> '' in the query).
+	liveUIDHeldAfterSQL = `SELECT DISTINCT uid FROM nodes WHERE uid IN (` + liveKeyMarks + `) AND uid <> '' AND id > ?`
+
+	// Which of the keys are the id of a node without a uid after an id (primary key).
+	liveIDHeldAfterSQL = `SELECT id FROM nodes WHERE id IN (` + liveKeyMarks + `) AND id > ? AND (uid IS NULL OR uid = '')`
 
 	// A page of the history entries that name no live node (by uid, or by id
 	// for a node without a uid), after a key, in the export's order. A range of

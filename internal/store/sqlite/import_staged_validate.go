@@ -69,22 +69,21 @@ func (st *StagedExport) eachStagedRow(ctx context.Context, kind stageKind, fn fu
 }
 
 // readRowPage reads up to stagePageRows elements of kind after place after.
-func (st *StagedExport) readRowPage(ctx context.Context, kind stageKind, after int) ([]stagedBody, error) {
-	rows, err := st.db.QueryContext(ctx, stagedPageSQL, int(kind), after, stagePageRows)
-	if err != nil {
-		return nil, fmt.Errorf("read staged %s: %w", kind, err)
+func (st *StagedExport) readRowPage(ctx context.Context, kind stageKind, after int) (page []stagedBody, err error) {
+	rows, queryErr := st.db.QueryContext(ctx, stagedPageSQL, int(kind), after, stagePageRows)
+	if queryErr != nil {
+		return nil, fmt.Errorf("read staged %s: %w", kind, queryErr)
 	}
-	defer func() { _ = rows.Close() }()
-	var page []stagedBody
+	defer func() { err = afterClose(rows.Close(), "staged "+kind.String(), err) }()
 	for rows.Next() {
 		var b stagedBody
-		if err := rows.Scan(&b.ord, &b.body); err != nil {
-			return nil, fmt.Errorf("scan staged %s: %w", kind, err)
+		if scanErr := rows.Scan(&b.ord, &b.body); scanErr != nil {
+			return nil, fmt.Errorf("scan staged %s: %w", kind, scanErr)
 		}
 		page = append(page, b)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read staged %s: %w", kind, err)
+	if rowsErr := rows.Err(); rowsErr != nil {
+		return nil, fmt.Errorf("read staged %s: %w", kind, rowsErr)
 	}
 	return page, nil
 }

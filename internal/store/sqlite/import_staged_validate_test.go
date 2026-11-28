@@ -10,6 +10,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -134,6 +136,85 @@ func TestStagedValidate_MatchesValidateExport(t *testing.T) {
 		})
 	}
 	require.GreaterOrEqual(t, rejected, 20, "the table must reject files for every check")
+}
+
+// stageRaw stages the export text raw as the reader gets it from a file.
+func stageRaw(t *testing.T, raw []byte) *StagedExport {
+	t.Helper()
+	st, err := StageExport(context.Background(), bytes.NewReader(raw), t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, st.Close()) })
+	return st
+}
+
+// sameVerdict runs ValidateExport and the staged check on the export text raw and
+// returns whether the file was rejected, after requiring the same verdict and text.
+func sameVerdict(t *testing.T, raw []byte) bool {
+	t.Helper()
+	read, err := DecodeExportData(bytes.NewReader(raw))
+	require.NoError(t, err)
+	want := ValidateExport(read)
+	got := stageRaw(t, raw).Validate(context.Background())
+	if want == nil {
+		require.NoError(t, got)
+		return false
+	}
+	require.Error(t, got)
+	assert.Equal(t, want.Error(), got.Error())
+	assert.ErrorIs(t, got, model.ErrInvalidInput)
+	return true
+}
+
+// Every export in testdata (the golden exports of the format, of the base
+// compatibility check and of the snapshot references, in their 1.x and 2.x
+// forms) gives the staged check ValidateExport's verdict and text, as written
+// and with each check's fault put into it: the number of nodes, the checksum, a
+// node and a dependency time, an orphan history entry, and the inbox journal.
+func TestStagedValidate_MatchesValidateExportOnTheTestdataExports(t *testing.T) {
+	files, err := filepath.Glob("testdata/*.json")
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, len(files), 6, "the testdata exports")
+	faults := map[string]func(d *ExportData){
+		"node count": func(d *ExportData) { d.NodeCount += 7 },
+		"checksum":   func(d *ExportData) { d.Checksum = "00" },
+		"node time": func(d *ExportData) {
+			if len(d.Nodes) > 0 {
+				d.Nodes[0].CreatedAt = ""
+			}
+		},
+		"dep time": func(d *ExportData) {
+			if len(d.Dependencies) > 0 {
+				d.Dependencies[0].CreatedAt = ""
+			}
+		},
+		"orphan history": func(d *ExportData) {
+			e := stageHistoryEntry("o1", "gone", "ev-o1")
+			e.Kind, e.Origin, e.TS = "change", "local", "yesterday"
+			d.History = append(d.History, e)
+		},
+		"inbox journal": func(d *ExportData) { d.InboxJournal = &InboxJournal{Version: 9} },
+	}
+	rejected := 0
+	for _, file := range files {
+		t.Run(filepath.Base(file), func(t *testing.T) {
+			raw, err := os.ReadFile(file)
+			require.NoError(t, err)
+			sameVerdict(t, raw)
+			for name, fault := range faults {
+				t.Run(name, func(t *testing.T) {
+					doc, err := DecodeExportData(bytes.NewReader(raw))
+					require.NoError(t, err)
+					fault(doc)
+					faulty, err := json.Marshal(doc)
+					require.NoError(t, err)
+					if sameVerdict(t, faulty) {
+						rejected++
+					}
+				})
+			}
+		})
+	}
+	require.Greater(t, rejected, len(files), "the faults must reject files")
 }
 
 func TestStagedValidate_NilStagedExportIsRejected(t *testing.T) {

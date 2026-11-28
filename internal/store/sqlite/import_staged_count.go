@@ -4,10 +4,8 @@
 package sqlite
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -17,26 +15,33 @@ import (
 // StagedDryRun is the outcome of DryRunStaged.
 type StagedDryRun struct {
 	// Changes counts the rows the import would add, change or delete (zero:
-	// the import changes nothing and needs no backup).
+	// the import writes nothing and needs no backup). It is a count of rows,
+	// not countImportChanges' total_changes (see DryRunStaged).
 	Changes int64
 	// StoreChecksum is the export checksum of the store read at the start of
 	// the dry run, for IfStoreUnchanged.
 	StoreChecksum string
 }
 
-// DryRunStaged is countImportChanges for a staged export (MTIX-2.3.2.3.1,
-// FR-7.8): it reads the checksum of the store and counts what the import would
-// change, comparing the staged rows with the store by indexed lookups, in
-// memory bounded by one node, without applying anything. plannedMoves is the
-// number of local tasks the plan renumbers first (each is a change).
+// DryRunStaged is the staged equivalent of countImportChanges
+// (import_checks.go; MTIX-2.3.2.3.1, FR-7.8): it reads the checksum of the store
+// and counts what the import would change, comparing the staged rows with the
+// store by indexed lookups, in memory bounded by one node, without applying
+// anything. plannedMoves is the number of local tasks the plan renumbers first
+// (each is a change).
 //
-// The count is zero exactly when the import changes nothing, and never lower
-// than the number of rows that differ; it does not reproduce the changed-row
-// total of an applied import, which also counts the rows the store's triggers
-// write. A merge counts a file row that differs from the local row as a change
-// even where the merge keeps the local row, so the backup is never skipped for
-// an import that writes, and a replace counts every row it deletes and writes.
-// It runs in a transaction it rolls back, as countImportChanges does.
+// The count is zero where countImportChanges is zero (pinned over every case of
+// TestDryRunStaged_ZeroExactlyWhenTheInMemoryCountIsZero): a merge counts a
+// node only where mergeImportNode writes it (the content hash differs, or the
+// annotations or activity grow, or a uid is adopted, or the node's workflow
+// values differ), so a node that only differs in status-neutral columns under an
+// equal content hash counts nothing, and a replace counts every row it deletes
+// and writes. The two counts are NOT equal when non-zero: countImportChanges
+// reads SQLite's total_changes, which also counts the rows the search index and
+// the progress roll-up write, and those cannot be known without running the
+// writes; this count is the number of rows that would change, never lower than
+// one for an import that writes. It runs in a transaction it rolls back, as
+// countImportChanges does, and refuses the same colliding inbox journal first.
 func (s *Store) DryRunStaged(ctx context.Context, st *StagedExport, mode ImportMode, plannedMoves int) (StagedDryRun, error) {
 	if st == nil {
 		return StagedDryRun{}, fmt.Errorf("staged import is nil: %w", model.ErrInvalidInput)
@@ -46,6 +51,10 @@ func (s *Store) DryRunStaged(ctx context.Context, st *StagedExport, mode ImportM
 		sum, err := s.storeChecksumTx(ctx, tx)
 		if err != nil {
 			return fmt.Errorf("read the store before the import: %w", err)
+		}
+		// applyDryImport checks the inbox journal before it writes anything.
+		if collideErr := checkInboxJournalCollisions(ctx, tx, st.Header.InboxJournal); collideErr != nil {
+			return collideErr
 		}
 		rows, err := s.countRowChanges(ctx, tx, st, mode)
 		if err != nil {
@@ -112,22 +121,14 @@ func stagedCount(ctx context.Context, tx *sql.Tx, query string) (int64, error) {
 	return n, nil
 }
 
-// countMergedNodes counts the staged nodes the store lacks or holds with other
-// content.
+// countMergedNodes counts the staged nodes a merge writes: the ones the store
+// lacks and the ones mergeWouldWrite says it writes.
 func (s *Store) countMergedNodes(ctx context.Context, tx *sql.Tx, st *StagedExport) (int64, error) {
 	var changed int64
+	carries := carriesNodeColumns(st.Header.SchemaVersion)
 	err := st.eachStagedNode(ctx, st.db, func(_ int, n *exportNode) error {
-		local, err := scanExportNode(tx.QueryRowContext(ctx, liveNodeByIDSQL, n.ID))
-		if errors.Is(err, sql.ErrNoRows) {
-			changed++
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("read local node %s: %w", n.ID, err)
-		}
-		canonicalizeNodeType(&local)
-		differs, err := nodeContentDiffers(n, &local)
-		if differs {
+		writes, err := mergeWouldWrite(ctx, tx, n, carries)
+		if writes {
 			changed++
 		}
 		return err
@@ -135,22 +136,45 @@ func (s *Store) countMergedNodes(ctx context.Context, tx *sql.Tx, st *StagedExpo
 	return changed, err
 }
 
-// nodeContentDiffers reports whether the file's node and the local node differ
-// in any exported column but their history (which has its own count). The file's
-// node_type is normalized to the depth-derived value, as the import writes it.
-func nodeContentDiffers(file, local *exportNode) (bool, error) {
-	f := *file
-	canonicalizeNodeType(&f)
-	f.History, local.History = nil, nil
-	a, err := json.Marshal(&f)
-	if err != nil {
-		return false, fmt.Errorf("compare node %s: %w", file.ID, err)
+// mergeWouldWrite reports whether mergeImportNode writes the file's node n
+// (FR-7.8), deciding as it does and writing nothing: a node new to the store is
+// inserted; one whose content hash differs is updated; one whose hash is equal
+// is written only when the merged annotations or activity grew, the file's
+// uid is adopted, or the node's workflow values differ (a resolution then
+// records its choice in the activity). Any other column that differs under an
+// equal hash is not written (mergeUnchangedContent). It returns the errors
+// mergeImportNode returns for the node (a different task under the id).
+func mergeWouldWrite(ctx context.Context, tx *sql.Tx, n *exportNode, fileCarriesAllColumns bool) (bool, error) {
+	var hash sql.NullString
+	err := tx.QueryRowContext(ctx, liveNodeHashSQL, n.ID).Scan(&hash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return true, nil
 	}
-	b, err := json.Marshal(local)
 	if err != nil {
-		return false, fmt.Errorf("compare node %s: %w", file.ID, err)
+		return false, fmt.Errorf("check node %s: %w", n.ID, err)
 	}
-	return !bytes.Equal(a, b), nil
+	local, err := scanExportNode(tx.QueryRowContext(ctx, liveNodeByIDSQL, n.ID))
+	if err != nil {
+		return false, fmt.Errorf("read local node %s: %w", n.ID, err)
+	}
+	if err := refuseDifferentTask(&local, n); err != nil {
+		return false, err
+	}
+	merged := *n // as mergeImportNode: merge into a copy
+	if !fileCarriesAllColumns {
+		keepLocalNodeColumns(&merged, &local)
+	}
+	if !copyIsCurrent(&local, n, fileCarriesAllColumns) {
+		if err := keepLocalBlankedFields(&merged, &local); err != nil {
+			return false, fmt.Errorf("merge node %s: %w", n.ID, err)
+		}
+	}
+	streamsChanged := mergeNodeStreams(&merged, &local)
+	if !hash.Valid || hash.String != n.ContentHash {
+		return true, nil
+	}
+	adoptsUID := merged.UID != "" && merged.UID != local.UID
+	return streamsChanged || adoptsUID || len(workflowDiffs(&local, n)) > 0, nil
 }
 
 // countNewDeps counts the staged dependencies the store lacks.

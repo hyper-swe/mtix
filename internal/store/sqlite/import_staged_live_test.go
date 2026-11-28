@@ -9,6 +9,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
@@ -75,43 +76,162 @@ func liveChecksum(t *testing.T, s *Store) string {
 	return sum
 }
 
+// allowDuplicateUIDs turns the store's unique uid index into the plain index
+// that ensureUniqueUIDIndex keeps for a store that already holds duplicate uids
+// (a supported, degraded state), so the test can write them.
+func allowDuplicateUIDs(t *testing.T, s *Store) {
+	t.Helper()
+	ctx := context.Background()
+	_, err := s.writeDB.ExecContext(ctx, `DROP INDEX IF EXISTS idx_nodes_uid`)
+	require.NoError(t, err)
+	_, err = s.writeDB.ExecContext(ctx, plainUIDIndexDDL)
+	require.NoError(t, err)
+}
+
+func setUID(t *testing.T, s *Store, id, uid string) {
+	t.Helper()
+	_, err := s.writeDB.ExecContext(context.Background(), `UPDATE nodes SET uid = ? WHERE id = ?`, uid, id)
+	require.NoError(t, err)
+}
+
+// clearUID gives the node no uid (NULL): its history key is then its id.
+func clearUID(t *testing.T, s *Store, id string) {
+	t.Helper()
+	_, err := s.writeDB.ExecContext(context.Background(), `UPDATE nodes SET uid = NULL WHERE id = ?`, id)
+	require.NoError(t, err)
+}
+
+// addDepTies gives every dependency of liveStore a second type, and the first
+// pair in key order a third, so that pairs of one (from, to) have two or three
+// types and a page of livePageRows dependencies ends inside a pair.
+func addDepTies(t *testing.T, s *Store, nodes int) {
+	t.Helper()
+	for i := 2; i <= nodes; i++ {
+		_, err := s.writeDB.ExecContext(context.Background(),
+			`INSERT INTO dependencies (from_id, to_id, dep_type, created_at) VALUES (?, ?, 'related', ?)`,
+			fmt.Sprintf("LIV-%d", i), fmt.Sprintf("LIV-%d", i-1), "2026-01-01T00:00:00Z")
+		require.NoError(t, err)
+	}
+	_, err := s.writeDB.ExecContext(context.Background(),
+		`INSERT INTO dependencies (from_id, to_id, dep_type, created_at) VALUES ('LIV-10', 'LIV-9', 'discovered_from', ?)`,
+		"2026-01-01T00:00:00Z")
+	require.NoError(t, err)
+}
+
 // The checksum read from the live store is the checksum Export writes, for a
 // store of no nodes, of a few, and of more than one page of each kind of row,
-// with history off and on.
+// with history off and on, and for the stores whose history Export attaches to
+// one node only: duplicate uids (a supported, degraded state), a uid that is
+// another node's id, and dependencies of one pair that differ only in type.
 func TestStoreChecksum_MatchesExportChecksum(t *testing.T) {
+	type setup func(t *testing.T, s *Store)
 	for _, tc := range []struct {
 		name    string
 		nodes   int
 		history bool
+		setup   setup
 	}{
-		{"empty", 0, false}, {"empty with history on", 0, true}, {"one node", 1, false},
-		{"three nodes history on", 3, true}, {"history off", 7, false},
-		{"several pages", 3*livePageRows + 5, true}, {"several pages history off", 2*livePageRows + 1, false},
+		{"empty", 0, false, nil}, {"empty with history on", 0, true, nil}, {"one node", 1, false, nil},
+		{"three nodes history on", 3, true, nil}, {"history off", 7, false, nil},
+		{"several pages", 3*livePageRows + 5, true, nil}, {"several pages history off", 2*livePageRows + 1, false, nil},
+		{"duplicate uids on neighbours", 6, true, func(t *testing.T, s *Store) {
+			allowDuplicateUIDs(t, s)
+			setUID(t, s, "LIV-3", "uid-3")
+			setUID(t, s, "LIV-4", "uid-3") // key uid-3: Export attaches uid-3's history to LIV-4 only
+		}},
+		{"duplicate uids across pages", 3*livePageRows + 5, true, func(t *testing.T, s *Store) {
+			allowDuplicateUIDs(t, s)
+			setUID(t, s, "LIV-1", "dup-key")
+			setUID(t, s, "LIV-99", "dup-key") // far apart in id order: the last owner is on a later page
+			addHistoryRow(t, s, "d-1", "dup-key", "2026-01-04T00:00:00Z")
+			addHistoryRow(t, s, "d-2", "dup-key", "2026-01-05T00:00:00Z")
+		}},
+		{"duplicate uids three times", 8, true, func(t *testing.T, s *Store) {
+			allowDuplicateUIDs(t, s)
+			for _, id := range []string{"LIV-2", "LIV-5", "LIV-7"} {
+				setUID(t, s, id, "uid-3") // LIV-3 holds uid-3 too: four holders, the last is LIV-7
+			}
+		}},
+		{"uid equal to another node's id", 7, true, func(t *testing.T, s *Store) {
+			clearUID(t, s, "LIV-5")
+			setUID(t, s, "LIV-2", "LIV-5") // LIV-5 has no uid, so its key is its id: both have key LIV-5
+		}},
+		{"uid equal to a later node's id across pages", 3*livePageRows + 5, true, func(t *testing.T, s *Store) {
+			setUID(t, s, "LIV-99", "") // an empty uid, as a node of an old store has
+			setUID(t, s, "LIV-1", "LIV-99")
+		}},
+		{"dependency ties", 70, true, func(t *testing.T, s *Store) { addDepTies(t, s, 70) }},
+		{"dependency ties history off", 70, false, func(t *testing.T, s *Store) { addDepTies(t, s, 70) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := liveStore(t, tc.nodes, tc.history)
+			if tc.setup != nil {
+				tc.setup(t, s)
+			}
 			exp, err := s.Export(context.Background(), "", "")
 			require.NoError(t, err)
 			assert.Equal(t, exp.Checksum, liveChecksum(t, s))
 			if tc.history && tc.nodes > 0 {
 				assert.NotEmpty(t, exp.History, "the fixture must carry orphan history")
-				assert.NotEmpty(t, exp.Nodes[0].History, "the fixture must carry node history")
+				withHistory := 0
+				for i := range exp.Nodes {
+					if len(exp.Nodes[i].History) > 0 {
+						withHistory++
+					}
+				}
+				assert.NotZero(t, withHistory, "the fixture must carry node history")
 			}
 		})
 	}
 }
 
+// Export puts the history of a key held by several nodes on the last of them
+// only, so the fixtures above would be vacuous if no node lost its history.
+func TestStoreChecksum_DuplicateUIDFixtureAttachesHistoryToOneNode(t *testing.T) {
+	s := liveStore(t, 6, true)
+	allowDuplicateUIDs(t, s)
+	setUID(t, s, "LIV-3", "uid-3")
+	setUID(t, s, "LIV-4", "uid-3")
+	exp, err := s.Export(context.Background(), "", "")
+	require.NoError(t, err)
+	holders := 0
+	for _, n := range exp.Nodes {
+		if n.UID == "uid-3" && len(n.History) > 0 {
+			holders++
+			assert.Equal(t, "LIV-4", n.ID)
+		}
+	}
+	assert.Equal(t, 1, holders)
+}
+
 // The checksum of a store whose text is not valid UTF-8 or holds U+FFFD is still
-// Export's (MTIX-107.39).
+// Export's (MTIX-107.39), also when a node's own history key is not valid UTF-8.
 func TestStoreChecksum_InvalidUTF8TextMatchesExport(t *testing.T) {
 	ctx := context.Background()
 	s := liveStore(t, 2, true)
 	_, err := s.writeDB.ExecContext(ctx, `UPDATE nodes SET title = CAST(x'61ff62' AS TEXT), description = 'a�b' WHERE id = 'LIV-1'`)
 	require.NoError(t, err)
 	addHistoryRow(t, s, "bad-1", string([]byte{'u', 0xfe}), "2026-01-03T00:00:00Z")
+	badKey := string([]byte{'k', 0xff, 'b'})
+	setUID(t, s, "LIV-2", badKey)
+	addHistoryRow(t, s, "bad-2", badKey, "2026-01-03T00:00:00Z")
 	exp, err := s.Export(ctx, "", "")
 	require.NoError(t, err)
 	assert.Equal(t, exp.Checksum, liveChecksum(t, s))
+}
+
+// A cursor that fails to close is reported, wrapped, and never hides the error
+// that ended the read before it.
+func TestAfterClose_ReportsTheCloseFailureWithoutHidingAnEarlierError(t *testing.T) {
+	gone := errors.New("disk gone")
+	err := afterClose(gone, "node", nil)
+	require.ErrorIs(t, err, gone)
+	assert.Contains(t, err.Error(), "close the node cursor")
+
+	earlier := errors.New("scan failed")
+	assert.Same(t, earlier, afterClose(gone, "node", earlier))
+	assert.Same(t, earlier, afterClose(nil, "node", earlier))
+	assert.NoError(t, afterClose(nil, "node", nil))
 }
 
 // storeChecksumTx must not rebuild the board in slices (the memory bound of
@@ -125,130 +245,6 @@ func TestStoreChecksum_BuildsNoBoardSlices(t *testing.T) {
 	for _, call := range []string{"exportNodes(", "exportDependencies(", "readExportHistory(", "attachHistory(", "sortForChecksum("} {
 		assert.NotContains(t, body, call)
 	}
-}
-
-// DryRunStaged reads the checksum of the store and counts what the import would
-// change, from the staged file and the store, with the same zero and non-zero
-// answers as the in-memory dry run (countImportChanges).
-func TestDryRunStaged_AgreesWithCountImportChanges(t *testing.T) {
-	ctx := context.Background()
-	type edit func(t *testing.T, s *Store, d *ExportData)
-	cases := []struct {
-		name  string
-		edit  edit
-		exact int64 // the in-memory count, where it is a single row
-	}{
-		{"unchanged", func(*testing.T, *Store, *ExportData) {}, 0},
-		{"title edited", func(_ *testing.T, _ *Store, d *ExportData) { d.Nodes[1].Title, d.Nodes[1].ContentHash = "new", "h2" }, -1},
-		{"acceptance edited", func(_ *testing.T, _ *Store, d *ExportData) {
-			d.Nodes[0].Acceptance, d.Nodes[0].ContentHash = "Done when it lists", "h-acc"
-		}, 1},
-		{"dependency added", func(_ *testing.T, _ *Store, d *ExportData) {
-			d.Dependencies = append(d.Dependencies, exportDep{FromID: "LIV-1", ToID: "LIV-4", DepType: "blocks", CreatedAt: "2026-01-01T00:00:00Z"})
-		}, 1},
-		{"node added", func(_ *testing.T, _ *Store, d *ExportData) {
-			n := stageNode("LIV-50", "fresh")
-			n.Project, n.Seq = "LIV", 50
-			d.Nodes = append(d.Nodes, n)
-		}, -1},
-		{"history entry added", func(_ *testing.T, _ *Store, d *ExportData) {
-			e := stageHistoryEntry("e-new", taskHistoryKey(&d.Nodes[2]), "ev-new")
-			e.Kind, e.Origin = "change", "local"
-			d.Nodes[2].History = append(d.Nodes[2].History, e)
-		}, -1},
-		{"orphan history added", func(_ *testing.T, _ *Store, d *ExportData) {
-			e := stageHistoryEntry("o-new", "gone-new", "ev-onew")
-			e.Kind, e.Origin = "change", "local"
-			d.History = append(d.History, e)
-		}, -1},
-	}
-	for _, mode := range []ImportMode{ImportModeMerge, ImportModeReplace} {
-		for _, tc := range cases {
-			t.Run(string(mode)+" "+tc.name, func(t *testing.T) {
-				s := liveStore(t, 4, true)
-				data, err := s.Export(ctx, "", "")
-				require.NoError(t, err)
-				tc.edit(t, s, data)
-				require.NoError(t, RecomputeExportChecksum(data))
-				want, wantSum, err := s.countImportChanges(ctx, data, mode, localWrites{}, WorkflowResolution{})
-				require.NoError(t, err)
-				got, err := s.DryRunStaged(ctx, stageDoc(t, data), mode, 0)
-				require.NoError(t, err)
-				assert.Equal(t, wantSum, got.StoreChecksum)
-				assert.Equal(t, want == 0, got.Changes == 0, "in-memory count %d, staged count %d", want, got.Changes)
-				if mode == ImportModeMerge && tc.exact >= 0 {
-					assert.Equal(t, tc.exact, got.Changes)
-				}
-			})
-		}
-	}
-}
-
-// A replace deletes and writes every row, so it counts as a change whenever the
-// store or the file holds rows; a merge of the empty file changes nothing.
-func TestDryRunStaged_ReplaceDropsLiveOnlyRows(t *testing.T) {
-	ctx := context.Background()
-	s := liveStore(t, 3, false)
-	empty := validFile(t, &ExportData{})
-	for mode, wantZero := range map[ImportMode]bool{ImportModeMerge: true, ImportModeReplace: false} {
-		want, _, err := s.countImportChanges(ctx, empty, mode, localWrites{}, WorkflowResolution{})
-		require.NoError(t, err)
-		got, err := s.DryRunStaged(ctx, stageDoc(t, empty), mode, 0)
-		require.NoError(t, err)
-		assert.Equal(t, wantZero, want == 0)
-		assert.Equal(t, wantZero, got.Changes == 0, "mode %s", mode)
-	}
-}
-
-// The local moves the plan made count as changes, so a file that only renumbers
-// local tasks still takes its backup.
-func TestDryRunStaged_PlannedLocalMovesCount(t *testing.T) {
-	s := liveStore(t, 2, false)
-	data, err := s.Export(context.Background(), "", "")
-	require.NoError(t, err)
-	got, err := s.DryRunStaged(context.Background(), stageDoc(t, data), ImportModeMerge, 3)
-	require.NoError(t, err)
-	assert.Equal(t, int64(3), got.Changes)
-}
-
-// An inbox event the store does not hold is a row the import would add.
-func TestDryRunStaged_InboxEventsCount(t *testing.T) {
-	s := liveStore(t, 2, false)
-	data, err := s.Export(context.Background(), "", "")
-	require.NoError(t, err)
-	j := &InboxJournal{Version: 1, Events: []inboxJournalEvent{{EventID: "01INBOXEVENT0000000000000A", Project: "LIV", NodeID: "LIV-1",
-		Author: "a", Payload: "{}", CreatedAt: "2026-01-01T00:00:00Z"}}}
-	j.Checksum, err = inboxJournalChecksum(j)
-	require.NoError(t, err)
-	data.InboxJournal = j
-	got, err := s.DryRunStaged(context.Background(), stageDoc(t, data), ImportModeMerge, 0)
-	require.NoError(t, err)
-	assert.Equal(t, int64(1), got.Changes)
-}
-
-// The dry run leaves the store as it found it.
-func TestDryRunStaged_WritesNothing(t *testing.T) {
-	ctx := context.Background()
-	s := liveStore(t, 3, true)
-	before := liveChecksum(t, s)
-	data, err := s.Export(ctx, "", "")
-	require.NoError(t, err)
-	data.Nodes[0].Title = "changed"
-	require.NoError(t, RecomputeExportChecksum(data))
-	_, err = s.DryRunStaged(ctx, stageDoc(t, data), ImportModeReplace, 0)
-	require.NoError(t, err)
-	assert.Equal(t, before, liveChecksum(t, s))
-	var title string
-	require.NoError(t, s.readDB.QueryRowContext(ctx, `SELECT title FROM nodes WHERE id = 'LIV-1'`).Scan(&title))
-	assert.Equal(t, "task 1", title)
-}
-
-// The memory of the dry run is one page of rows, not the board: a nil staged
-// export is refused like the other staged entry points.
-func TestDryRunStaged_NilStagedExportIsRejected(t *testing.T) {
-	s := newInternalTestStore(t)
-	_, err := s.DryRunStaged(context.Background(), nil, ImportModeMerge, 0)
-	require.ErrorIs(t, err, model.ErrInvalidInput)
 }
 
 // stagedQueryCase is one statement of import_staged_sql.go and the plan it must have.
@@ -268,9 +264,12 @@ func stagedQueryCases() []stagedQueryCase {
 		{name: "stagedPageSQL", sql: stagedPageSQL, args: []any{int(stageDeps), -1, 8}, uses: "PRIMARY KEY"},
 		{name: "liveNodePageSQL", sql: liveNodePageSQL, args: []any{"", 8}, uses: "sqlite_autoindex_nodes_1", store: true},
 		{name: "liveNodeByIDSQL", sql: liveNodeByIDSQL, args: []any{"LIV-1"}, uses: "sqlite_autoindex_nodes_1", store: true},
+		{name: "liveNodeHashSQL", sql: liveNodeHashSQL, args: []any{"LIV-1"}, uses: "sqlite_autoindex_nodes_1", store: true},
 		{name: "liveDepPageSQL", sql: liveDepPageSQL, args: []any{"", "", "", 8}, uses: "sqlite_autoindex_dependencies", store: true},
 		{name: "liveDepSQL", sql: liveDepSQL, args: []any{"a", "b", "blocks"}, uses: "sqlite_autoindex_dependencies", store: true},
-		{name: "liveHistoryOfSQL", sql: liveHistoryOfSQL, args: []any{"uid"}, uses: "idx_task_history_uid_ts", store: true},
+		{name: "liveHistoryPageSQL", sql: liveHistoryPageSQL, args: keyArgs([]string{"uid"}), uses: "idx_task_history_uid_ts", store: true},
+		{name: "liveUIDHeldAfterSQL", sql: liveUIDHeldAfterSQL, args: keyArgs([]string{"uid"}, "LIV-1"), uses: "idx_nodes_uid", store: true},
+		{name: "liveIDHeldAfterSQL", sql: liveIDHeldAfterSQL, args: keyArgs([]string{"LIV-2"}, "LIV-1"), uses: "sqlite_autoindex_nodes_1", store: true},
 		{name: "liveOrphanPageSQL", sql: liveOrphanPageSQL, args: []any{"", "", "", 8}, store: true},
 		{name: "liveHistoryEntrySQL", sql: liveHistoryEntrySQL, args: []any{"entry"}, uses: "sqlite_autoindex_task_history", store: true},
 		{name: "liveInboxEventSQL", sql: liveInboxEventSQL, args: []any{"ev"}, uses: "sqlite_autoindex_sync_events", store: true},
@@ -307,6 +306,16 @@ func TestStagedQueries_UseAnIndex(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The statements that take a page of history keys have one placeholder per row
+// of a page, so a full page binds them all.
+func TestStagedQueries_MarksMatchThePage(t *testing.T) {
+	assert.Equal(t, livePageRows, strings.Count(liveKeyMarks, "?"))
+	assert.Equal(t, livePageRows, strings.Count(liveHistoryPageSQL, "?"))
+	assert.Equal(t, livePageRows+1, strings.Count(liveUIDHeldAfterSQL, "?"))
+	assert.Equal(t, livePageRows+1, strings.Count(liveIDHeldAfterSQL, "?"))
+	assert.Len(t, keyArgs(nil, "x"), livePageRows+1)
 }
 
 // A statement added to import_staged_sql.go must be added to the table above.

@@ -104,7 +104,10 @@ func (s *Store) verifyStoreUnchanged(ctx context.Context, tx *sql.Tx, cfg import
 }
 
 // refuseEmptyImport rejects importing zero nodes into a non-empty database
-// unless forced (FR-7.8).
+// unless forced (FR-7.8). Its staged equivalent is ValidateStaged
+// (import_staged_validate.go), which refuses a file of zero staged nodes with
+// the same text through refuseEmptyCount; TestStagedRefuseEmpty_MatchesRefuseEmptyImport
+// pins the two against each other.
 func (s *Store) refuseEmptyImport(ctx context.Context, data *ExportData, force bool) error {
 	return s.refuseEmptyCount(ctx, len(data.Nodes), force)
 }
@@ -132,6 +135,15 @@ func (s *Store) refuseEmptyCount(ctx context.Context, nodes int, force bool) err
 // import write nothing. It works on a copy of the file's node list, because
 // writing a node normalizes its node_type, and the real import must still
 // verify the file's checksum.
+//
+// Staged equivalents (import_staged_*.go; MTIX-2.3.2.3.1): the checksum is read
+// by storeChecksumTx (import_staged_live.go), which equals Export's checksum on
+// every store (TestStoreChecksum_MatchesExportChecksum), and the change count by
+// Store.DryRunStaged (import_staged_count.go), which reads the staged rows
+// instead of an ExportData and is zero where this count is zero
+// (TestDryRunStaged_ZeroExactlyWhenTheInMemoryCountIsZero). It is not the same
+// number when non-zero: total_changes also counts the rows of the search index
+// and of the progress roll-up, which only running the writes reveals.
 func (s *Store) countImportChanges(ctx context.Context, data *ExportData, mode ImportMode,
 	moves localWrites, workflow WorkflowResolution) (int64, string, error) {
 	dry := *data

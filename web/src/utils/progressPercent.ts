@@ -12,7 +12,8 @@
 const FLOOR_EPSILON = 1e-9;
 
 export function progressPercent(progress: number): number {
-  if (Number.isNaN(progress) || progress <= 0) return 0;
+  // A missing (undefined or null) or non-number value reads 0, never NaN.
+  if (typeof progress !== "number" || Number.isNaN(progress) || progress <= 0) return 0;
   if (progress >= 1) return 100;
   return Math.min(99, Math.floor(progress * 100 + FLOOR_EPSILON));
 }

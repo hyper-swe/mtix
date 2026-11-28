@@ -163,7 +163,7 @@ export function Dashboard({
                   backgroundColor: STATUS_COLORS[status] ?? "var(--color-border)",
                   transition: "width 300ms ease",
                 }}
-                title={`${status}: ${count} (${Math.round(pct)}%)`}
+                title={`${status}: ${count} (${progressPercent(count / totalNodes)}%)`}
                 data-testid={`bar-${status}`}
               />
             );

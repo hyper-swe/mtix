@@ -51,15 +51,33 @@ func TestProgressPercent_Table_FloorsAndOnlyCompleteReads100(t *testing.T) {
 	}
 }
 
+// wantFilledCells is the independent expectation for the filled cell count:
+// 0 for NaN, negatives and zero; the full width for p >= 1 (including +Inf);
+// floor(p*width) otherwise (MTIX-296, FR-5.7).
+func wantFilledCells(p float64, width int) int {
+	switch {
+	case math.IsNaN(p) || p <= 0:
+		return 0
+	case p >= 1:
+		return width
+	default:
+		return int(math.Floor(p * float64(width)))
+	}
+}
+
 // TestProgressBar_Table_PercentFloorsAndBarStaysInRange renders the bar for
-// every case: the percent text floors and the filled cells stay within width.
+// every case: the percent text floors, the cells total the width, and the
+// filled cell count matches the clamped value, so fill and label agree.
 func TestProgressBar_Table_PercentFloorsAndBarStaysInRange(t *testing.T) {
+	const width = 10
 	for _, tt := range progressFloorCases {
 		t.Run(tt.name, func(t *testing.T) {
-			bar := ProgressBar(tt.p, 10)
+			bar := ProgressBar(tt.p, width)
 			assert.Contains(t, bar, "] "+tt.want)
-			cells := strings.Count(bar, "█") + strings.Count(bar, "░")
-			assert.Equal(t, 10, cells, "bar cells stay at width")
+			filled := strings.Count(bar, "█")
+			empty := strings.Count(bar, "░")
+			assert.Equal(t, width, filled+empty, "bar cells stay at width")
+			assert.Equal(t, wantFilledCells(tt.p, width), filled, "filled cells")
 		})
 	}
 }

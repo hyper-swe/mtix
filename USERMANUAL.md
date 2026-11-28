@@ -841,7 +841,7 @@ Output:
 
 ```
 PROJ-1: Build authentication module
-  Progress: 67% (2/3 children complete)
+  Progress: 66% (2/3 children complete)
   Children: 3 total, 2 done, 0 blocked, 1 open
 ```
 

@@ -28,4 +28,17 @@ describe("progressPercent", () => {
   it.each(cases)("%s", (_name, input, want) => {
     expect(progressPercent(input)).toBe(want);
   });
+
+  // A missing or non-number value (an API field that is absent or null) reads 0,
+  // never NaN (MTIX-296 round 2).
+  const missing: Array<[string, unknown]> = [
+    ["undefined", undefined],
+    ["null", null],
+    ["string", "0.5"],
+    ["object", {}],
+  ];
+
+  it.each(missing)("non-number %s reads 0", (_name, input) => {
+    expect(progressPercent(input as number)).toBe(0);
+  });
 });

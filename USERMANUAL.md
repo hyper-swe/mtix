@@ -4489,6 +4489,10 @@ for the full tradeoff.
 
 ### Hub health checks
 
+`mtix sync doctor` reports on the local store, the Postgres hub, and the
+relay. There is no fixed number of checks: the report depends on
+configuration and what the doctor can reach.
+
 When `PG reachable` fails, `queue draining`, `schema current` and
 `hub-privileges` are `SKIPPED` with a hub-unreachable reason. Restore hub
 connectivity and run `mtix sync doctor` again before diagnosing the pusher.
@@ -4501,15 +4505,12 @@ not itself fail the report, but the failed `PG reachable` check still
 returns exit code 2. Unified `mtix doctor` reports the skipped rows as
 `INFO` (`"status": "info"` in JSON), with the same reason.
 
-```bash
-mtix sync doctor             # health checks: PG reachable, schema current,
-                             #   queue draining, no orphan applied,
-                             #   board matches sync log, quarantined
-                             #   events, valid node ids, unique node
-                             #   uids, held push events, self-replay
-                             #   conflict rows (informational), secrets
-                             #   file mode, hub triggers, hub privileges
-```
+Hub checks cover reachability, schema, triggers, and privileges. When
+`sync.relay.dir` is unset, `relay configured` passes. When set, the doctor
+checks whether the relay directory is reachable and its relay record is
+readable. If both checks pass, it checks the key, publishing, peers,
+medium, continuity, poll cadence, snapshots, and privacy. Local checks
+also report quarantined relay records.
 
 The `board matches sync log` check runs on a project that syncs. It
 fails while the local sync log creates a task that the board lacks, with

@@ -31,7 +31,7 @@ func relayUnblockNeverForwards(ctx context.Context, tx *sql.Tx, e *model.SyncEve
 	}
 	var p model.TransitionStatusPayload
 	if err := json.Unmarshal(e.Payload, &p); err != nil {
-		return false, nil // an unreadable payload keeps today's forward
+		return false, fmt.Errorf("decode transition payload of %s: %w", format.EventID(e.EventID), err)
 	}
 	if p.From != model.StatusBlocked || (p.To != model.StatusOpen && p.To != model.StatusInProgress) {
 		return false, nil
@@ -105,19 +105,23 @@ func relayBlockersOf(ctx context.Context, tx *sql.Tx, xID string) ([]relayBlocke
 
 // relayLinkLookupSQL is the latest link_dep of blocker uid -> dependent X by
 // the LWW order, read through idx_sync_events_uid (the link is journaled under
-// the blocker, not under X). The unary plus keeps the planner on that index.
+// the blocker, not under X). The payload dep_type must match (a later related
+// or duplicates link B->X must not decide the blocks link). The unary plus
+// keeps the planner on that index. Args: blocker uid, X node id, dep type.
 const relayLinkLookupSQL = `
 	SELECT event_id, sync_status FROM sync_events
 	WHERE uid = ? AND uid <> '' AND +op_type = 'link_dep'
 	  AND json_extract(payload, '$.depends_on_node_id') = ?
+	  AND json_extract(payload, '$.dep_type') = ?
 	ORDER BY lamport_clock DESC, wall_clock_ts DESC, author_machine_hash ASC
 	LIMIT 1`
 
-// blockerHubPublished: (i) the link_dep that created B->X is pushed or applied
-// and not push-held, and (ii) B's create row is not pending and not push-held.
-// A uid-less B is not hub-published. A link or create row that cannot be found
-// counts as hub-published (pre-journal or backfilled data fails toward
-// forwarding, today's behavior).
+// blockerHubPublished: (i) the latest blocks link_dep B->X is pushed or applied
+// with no push-hold row, and (ii) B's create row is pushed or applied with no
+// push-hold row. A pending or conflicted row, or a held one, is not hub-published
+// (a conflicted create withholds). A uid-less B is not hub-published. A link or
+// create row that cannot be found counts as hub-published (pre-journal or
+// backfilled data fails toward forwarding, today's behavior).
 //
 // Writers of sync_status='applied' for a link_dep row (H5 inventory): the
 // hub-pull mirror (mirrorIncomingEvent, non-relay), which is hub-known by
@@ -128,7 +132,7 @@ func blockerHubPublished(ctx context.Context, tx *sql.Tx, b relayBlocker, xID st
 	if b.uid == "" {
 		return false, nil
 	}
-	linkID, err := hubSettledEvent(ctx, tx, relayLinkLookupSQL, b.uid, xID)
+	linkID, err := hubSettledEvent(ctx, tx, relayLinkLookupSQL, b.uid, xID, string(model.DepTypeBlocks))
 	if err != nil || !linkID {
 		return false, err
 	}

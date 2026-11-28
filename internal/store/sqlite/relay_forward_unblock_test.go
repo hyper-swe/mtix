@@ -6,6 +6,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"log/slog"
 	"testing"
 	"time"
@@ -65,6 +66,29 @@ func (f *g1Fixture) relayOnly(t *testing.T, blocker string) {
 	f.exec(t, `UPDATE sync_events SET sync_status = 'pending' WHERE node_id = ? AND op_type IN ('create_node','link_dep')`, blocker)
 	f.exec(t, `INSERT INTO relay_forward_pending(event_id)
 	           SELECT event_id FROM sync_events WHERE node_id = ? AND op_type IN ('create_node','link_dep')`, blocker)
+}
+
+// g1Link is one journaled link_dep event blocker -> x: its id, dep type,
+// sync status and lamport clock (the LWW order).
+type g1Link struct {
+	eventID, depType, status string
+	lamport                  int64
+}
+
+// relinks replaces every journaled link_dep with the given events, so a test
+// controls the LWW order and the settle status of each link for one pair.
+func (f *g1Fixture) relinks(t *testing.T, blocker, x string, links ...g1Link) {
+	t.Helper()
+	f.exec(t, `DELETE FROM sync_events WHERE op_type = 'link_dep'`)
+	for _, l := range links {
+		payload, err := model.EncodePayload(&model.LinkDepPayload{DependsOnNodeID: x, DepType: l.depType})
+		require.NoError(t, err)
+		f.exec(t, `INSERT INTO sync_events(event_id, project_prefix, node_id, uid, op_type, payload,
+		             wall_clock_ts, lamport_clock, vector_clock, author_id, author_machine_hash, sync_status, created_at)
+		           SELECT ?, 'PROJ', id, uid, 'link_dep', ?, ?, ?, '{}', 'peer', 'aaaaaaaaaaaaaaaa', ?, 'x'
+		           FROM nodes WHERE id = ?`,
+			l.eventID, string(payload), l.lamport, l.lamport, l.status, blocker)
+	}
 }
 
 func (f *g1Fixture) uid(t *testing.T, id string) string {
@@ -141,6 +165,47 @@ func TestRelayUnblock_NoHubPublishedBlocker_NeverForwarded(t *testing.T) {
 			f.exec(t, `INSERT INTO sync_quarantine(event_id, source, raw_event, reason, first_seen, last_attempt)
 			           SELECT event_id, 'push', '{}', 'held', 'x', 'x' FROM sync_events WHERE op_type = 'link_dep'`)
 		}},
+		{"applied link held by a push hold", func(t *testing.T, f *g1Fixture) {
+			f.link(t, "PROJ-2", "PROJ-1")
+			f.settleAll(t)
+			f.exec(t, `UPDATE sync_events SET sync_status = 'applied' WHERE op_type = 'link_dep'`)
+			f.exec(t, `INSERT INTO sync_quarantine(event_id, source, raw_event, reason, first_seen, last_attempt)
+			           SELECT event_id, 'push', '{}', 'held', 'x', 'x' FROM sync_events WHERE op_type = 'link_dep'`)
+		}},
+		{"applied create held by a push hold", func(t *testing.T, f *g1Fixture) {
+			f.link(t, "PROJ-2", "PROJ-1")
+			f.settleAll(t)
+			f.exec(t, `UPDATE sync_events SET sync_status = 'applied' WHERE op_type = 'create_node' AND node_id = 'PROJ-2'`)
+			f.exec(t, `INSERT INTO sync_quarantine(event_id, source, raw_event, reason, first_seen, last_attempt)
+			           SELECT event_id, 'push', '{}', 'held', 'x', 'x' FROM sync_events
+			           WHERE op_type = 'create_node' AND node_id = 'PROJ-2'`)
+		}},
+		{"conflicted create counts as not hub-published", func(t *testing.T, f *g1Fixture) {
+			f.link(t, "PROJ-2", "PROJ-1")
+			f.settleAll(t)
+			f.exec(t, `UPDATE sync_events SET sync_status = 'conflicted' WHERE op_type = 'create_node' AND node_id = 'PROJ-2'`)
+		}},
+		{"relink: older link pushed, newer link pending", func(t *testing.T, f *g1Fixture) {
+			f.link(t, "PROJ-2", "PROJ-1")
+			f.settleAll(t)
+			f.relinks(t, "PROJ-2", "PROJ-1",
+				g1Link{"evt-link-old", "blocks", "pushed", 1000},
+				g1Link{"evt-link-new", "blocks", "pending", 2000})
+		}},
+		{"relay-only blocks link beside a later hub-published related link", func(t *testing.T, f *g1Fixture) {
+			f.link(t, "PROJ-2", "PROJ-1")
+			f.settleAll(t)
+			f.relinks(t, "PROJ-2", "PROJ-1",
+				g1Link{"evt-link-blocks", "blocks", "pending", 1000},
+				g1Link{"evt-link-related", "related", "pushed", 2000})
+		}},
+		{"hub-published related dependency is not a blocker", func(t *testing.T, f *g1Fixture) {
+			f.link(t, "PROJ-2", "PROJ-1")
+			require.NoError(t, f.s.AddDependency(f.ctx, &model.Dependency{
+				FromID: "PROJ-3", ToID: "PROJ-1", DepType: model.DepTypeRelated, CreatedAt: f.now, CreatedBy: "pm"}))
+			f.settleAll(t)
+			f.relayOnly(t, "PROJ-2")
+		}},
 		{"uid-less blocker", func(t *testing.T, f *g1Fixture) {
 			f.link(t, "PROJ-2", "PROJ-1")
 			f.settleAll(t)
@@ -173,6 +238,42 @@ func TestRelayUnblock_HubPublishedBlocker_Forwarded(t *testing.T) {
 			f.link(t, "PROJ-3", "PROJ-1")
 			f.settleAll(t)
 			f.relayOnly(t, "PROJ-2")
+		}},
+		{"hub-pulled applied link and applied create", func(t *testing.T, f *g1Fixture) {
+			f.link(t, "PROJ-2", "PROJ-1")
+			f.settleAll(t)
+			f.exec(t, `UPDATE sync_events SET sync_status = 'applied' WHERE op_type IN ('link_dep','create_node')`)
+		}},
+		{"applied link, pushed create", func(t *testing.T, f *g1Fixture) {
+			f.link(t, "PROJ-2", "PROJ-1")
+			f.settleAll(t)
+			f.exec(t, `UPDATE sync_events SET sync_status = 'applied' WHERE op_type = 'link_dep'`)
+		}},
+		{"pushed link, applied create", func(t *testing.T, f *g1Fixture) {
+			f.link(t, "PROJ-2", "PROJ-1")
+			f.settleAll(t)
+			f.exec(t, `UPDATE sync_events SET sync_status = 'applied' WHERE op_type = 'create_node' AND node_id = 'PROJ-2'`)
+		}},
+		{"relink: older link pending, newer link pushed", func(t *testing.T, f *g1Fixture) {
+			f.link(t, "PROJ-2", "PROJ-1")
+			f.settleAll(t)
+			f.relinks(t, "PROJ-2", "PROJ-1",
+				g1Link{"evt-link-old", "blocks", "pending", 1000},
+				g1Link{"evt-link-new", "blocks", "pushed", 2000})
+		}},
+		{"relink: newer link applied, older link pending, inserted newest first", func(t *testing.T, f *g1Fixture) {
+			f.link(t, "PROJ-2", "PROJ-1")
+			f.settleAll(t)
+			f.relinks(t, "PROJ-2", "PROJ-1",
+				g1Link{"evt-link-new", "blocks", "applied", 2000},
+				g1Link{"evt-link-old", "blocks", "pending", 1000})
+		}},
+		{"hub-published blocks link beside a later relay-only related link", func(t *testing.T, f *g1Fixture) {
+			f.link(t, "PROJ-2", "PROJ-1")
+			f.settleAll(t)
+			f.relinks(t, "PROJ-2", "PROJ-1",
+				g1Link{"evt-link-blocks", "blocks", "pushed", 1000},
+				g1Link{"evt-link-related", "related", "pending", 2000})
 		}},
 		{"no link event for a live dependency row", func(t *testing.T, f *g1Fixture) {
 			f.link(t, "PROJ-2", "PROJ-1")
@@ -257,12 +358,29 @@ func TestRelayUnblock_ApplyRelayEvent_NotPushed(t *testing.T) {
 	require.False(t, marked)
 }
 
+// An unreadable transition payload is a wrapped error, never a silent
+// (false, nil) decision.
+func TestRelayUnblock_UnreadablePayload_ReturnsWrappedError(t *testing.T) {
+	f := newG1(t)
+	e := f.event(t, "PROJ-1", "evt-bad-payload", model.StatusBlocked, model.StatusOpen)
+	e.Payload = []byte("not json")
+	err := f.s.WithTx(f.ctx, func(tx *sql.Tx) error {
+		never, err := relayUnblockNeverForwards(f.ctx, tx, e)
+		require.False(t, never)
+		return err
+	})
+	require.Error(t, err)
+	var syntaxErr *json.SyntaxError
+	require.ErrorAs(t, err, &syntaxErr)
+	require.Contains(t, err.Error(), "decode transition payload")
+}
+
 // Rule 1b: the two lookups are index-served, not a table scan.
 func TestRelayUnblock_Queries_Plan_IndexServed(t *testing.T) {
 	deps := annotationWinnerPlan(t, relayBlockersSQL, "PROJ-1", "blocks")
 	require.Contains(t, deps, "idx_deps_to")
 	require.NotContains(t, deps, "SCAN d")
-	link := annotationWinnerPlan(t, relayLinkLookupSQL, "uid-1", "PROJ-1")
+	link := annotationWinnerPlan(t, relayLinkLookupSQL, "uid-1", "PROJ-1", "blocks")
 	require.Contains(t, link, "idx_sync_events_uid")
 	require.NotContains(t, link, "SCAN sync_events")
 }

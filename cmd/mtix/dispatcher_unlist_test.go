@@ -4,6 +4,7 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/hyper-swe/mtix/internal/attach"
+	"github.com/hyper-swe/mtix/internal/model"
 	"github.com/hyper-swe/mtix/internal/oplocal"
 	"github.com/hyper-swe/mtix/internal/testutil"
 )
@@ -54,22 +56,55 @@ func TestDispatcherUnlist_ExplicitConsent_RemovesOnlyNamedCheckout(t *testing.T)
 		require.NoError(t, readErr)
 		require.Equal(t, before, got)
 	}
-	for range 2 {
-		require.NoError(t, runUnlistTestCommand(t, []string{"--yes", target.Path}))
-	}
+	require.NoError(t, runUnlistTestCommand(t, []string{"--yes", target.Path}))
+	// A second run matches no listing: it is refused, naming the path and the literal-key rule.
+	again := runUnlistTestCommand(t, []string{"--yes", target.Path})
+	require.ErrorIs(t, again, model.ErrNotFound)
+	require.ErrorContains(t, again, target.Path)
+	require.ErrorContains(t, again, "compared literally")
 	got, err := st.DispatchBoards(ctx)
 	require.NoError(t, err)
 	require.Equal(t, []oplocal.ListedBoard{other}, got.Listed)
 	require.Empty(t, got.Enrolled)
-	require.Len(t, got.History, len(before.History)+1)
+	require.Len(t, got.History, len(before.History)+2, "the enrollment removal and the listing removal are both audited")
 	require.Equal(t, before.History, got.History[:len(before.History)])
-	last := got.History[len(before.History)]
-	require.Equal(t, "unenroll", last.Action)
-	require.Equal(t, target.Path, last.Path)
-	require.Equal(t, "yes", last.Mode)
-	require.Equal(t, "dispatcher unlist", last.Source)
-	require.False(t, last.At.IsZero())
+	for i, action := range []string{"unenroll", "unlist"} {
+		last := got.History[len(before.History)+i]
+		require.Equal(t, action, last.Action)
+		require.Equal(t, target.Path, last.Path)
+		require.Equal(t, "yes", last.Mode)
+		require.Equal(t, "dispatcher unlist", last.Source)
+		require.False(t, last.At.IsZero())
+	}
 	require.NoError(t, st.ListBoardInstance(ctx, changed))
+}
+
+// Removing a listing that has no enrollment is audited as an unlist, and a
+// path that is not the listed key (a symlinked spelling) is refused unchanged.
+func TestDispatcherUnlist_ListingOnly_AuditsUnlistAndRefusesNonPhysicalSpelling(t *testing.T) {
+	ctx := t.Context()
+	st := testutil.OperatorState(t)
+	physical, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	alias := filepath.Join(t.TempDir(), "alias")
+	require.NoError(t, os.Symlink(physical, alias))
+	row := oplocal.ListedBoard{Key: "11111111-1111-4111-8111-111111111111", Path: physical, StoreInstanceID: "11111111-1111-4111-8111-111111111111"}
+	require.NoError(t, st.ListBoardInstance(ctx, row))
+	before, err := st.DispatchBoards(ctx)
+	require.NoError(t, err)
+	refused := runUnlistTestCommand(t, []string{"--yes", alias})
+	require.ErrorIs(t, refused, model.ErrNotFound)
+	require.ErrorContains(t, refused, alias)
+	got, err := st.DispatchBoards(ctx)
+	require.NoError(t, err)
+	require.Equal(t, before, got)
+	require.NoError(t, runUnlistTestCommand(t, []string{"--yes", physical}))
+	got, err = st.DispatchBoards(ctx)
+	require.NoError(t, err)
+	require.Empty(t, got.Listed)
+	require.Len(t, got.History, 1)
+	require.Equal(t, "unlist", got.History[0].Action)
+	require.Equal(t, physical, got.History[0].Path)
 }
 
 func runUnlistTestCommand(t *testing.T, args []string) error {
@@ -138,8 +173,9 @@ func TestDispatcherUnlist_MissingConsent_RefusesBeforeOpeningState(t *testing.T)
 	}{
 		{[]string{path}, "--yes"},
 		{[]string{"--yes=false", path}, "--yes"},
-		{[]string{"--yes", "."}, "absolute checkout path"},
-		{[]string{"--yes", path + string(filepath.Separator) + ".."}, "absolute checkout path"},
+		// The command's own message, not the one oplocal.UnlistCheckout would give: the check runs before operator state is resolved.
+		{[]string{"--yes", "."}, "use the clean absolute checkout path printed by doctor"},
+		{[]string{"--yes", path + string(filepath.Separator) + ".."}, "use the clean absolute checkout path printed by doctor"},
 		{[]string{"--yes"}, "arg(s)"},
 		{[]string{"--yes", path, path}, "arg(s)"},
 	} {

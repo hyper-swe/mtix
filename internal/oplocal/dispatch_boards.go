@@ -81,7 +81,7 @@ func validateDispatchBoards(b DispatchBoards) error {
 		return err
 	}
 	for _, row := range b.History {
-		if !cleanAbsolute(row.Path) || (row.Action != "enroll" && row.Action != "unenroll") || !validEnrollmentMode(row.Mode) || row.At.IsZero() || row.Source == "" || !alertTextValid(row.Source) {
+		if !cleanAbsolute(row.Path) || !validAuditAction(row.Action) || !validEnrollmentMode(row.Mode) || row.At.IsZero() || row.Source == "" || !alertTextValid(row.Source) {
 			return invalid("enrollment audit is invalid")
 		}
 	}
@@ -114,6 +114,12 @@ func validateEnrolledBoards(rows []EnrolledBoard, seen map[string]ListedBoard) e
 	return nil
 }
 
+// validAuditAction accepts the registry audit actions: enrollment changes and
+// the operator-consented listing removal of dispatcher unlist (FR-20.4).
+func validAuditAction(action string) bool {
+	return action == "enroll" || action == "unenroll" || action == "unlist"
+}
+
 func validEnrollmentMode(mode string) bool {
 	return mode == "interactive" || mode == "yes" || mode == "file"
 }
@@ -124,12 +130,17 @@ func (s *State) ListBoardInstance(ctx context.Context, row ListedBoard) error {
 	return s.writeListing(ctx, row, true)
 }
 
-// RefreshListedBoard updates an existing listing. A passive worker that raced
-// with an operator unlisting the checkout cannot insert the checkout again.
+// RefreshListedBoard updates an existing listing (FR-20.4, MTIX-112.19.13).
+// ADR-007 decides that attach never lets repository content or a passive pass
+// create a listing, so a worker that raced with an operator unlisting the
+// checkout (dispatcher unlist) cannot insert it again: it gets model.ErrNotFound.
 func (s *State) RefreshListedBoard(ctx context.Context, row ListedBoard) error {
 	return s.writeListing(ctx, row, false)
 }
 
+// writeListing validates row, then under the host routing lock applies it to the
+// protected registry and writes it back. allowInsert is true only for the
+// operator-driven ListBoardInstance and false for passive refreshes.
 func (s *State) writeListing(ctx context.Context, row ListedBoard, allowInsert bool) error {
 	if !validRoutingBoard(row.Key) || !cleanAbsolute(row.Path) || (row.StoreInstanceID != "" && !validRoutingBoard(row.StoreInstanceID)) {
 		return invalid("listed board identity or path is invalid")
@@ -146,6 +157,9 @@ func (s *State) writeListing(ctx context.Context, row ListedBoard, allowInsert b
 	})
 }
 
+// applyListing updates the listing at row.Path in place, or appends a new one
+// only when allowInsert is set; otherwise a missing listing is model.ErrNotFound.
+// The caller holds the routing lock and persists b.
 func (b *DispatchBoards) applyListing(row ListedBoard, allowInsert bool) error {
 	for i, old := range b.Listed {
 		if old.Path == row.Path {

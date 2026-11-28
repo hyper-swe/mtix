@@ -103,31 +103,16 @@ func (s *Store) verifyStoreUnchanged(ctx context.Context, tx *sql.Tx, cfg import
 	return nil
 }
 
-// storeChecksumTx returns the export checksum of the store's nodes and
-// dependencies, read through tx and computed exactly as Export computes it.
-func (s *Store) storeChecksumTx(ctx context.Context, tx *sql.Tx) (string, error) {
-	nodes, err := s.exportNodes(ctx, tx)
-	if err != nil {
-		return "", err
-	}
-	deps, err := s.exportDependencies(ctx, tx)
-	if err != nil {
-		return "", err
-	}
-	// With history.export on, Export's checksum covers the history too.
-	history, err := s.readExportHistory(ctx, tx)
-	if err != nil {
-		return "", err
-	}
-	orphans := attachHistory(nodes, history)
-	sortForChecksum(nodes, deps)
-	return computeExportChecksumH(nodes, deps, orphans)
-}
-
 // refuseEmptyImport rejects importing zero nodes into a non-empty database
 // unless forced (FR-7.8).
 func (s *Store) refuseEmptyImport(ctx context.Context, data *ExportData, force bool) error {
-	if len(data.Nodes) > 0 || force {
+	return s.refuseEmptyCount(ctx, len(data.Nodes), force)
+}
+
+// refuseEmptyCount is refuseEmptyImport for a file of nodes nodes, however it
+// is held (decoded, or staged: ValidateStaged).
+func (s *Store) refuseEmptyCount(ctx context.Context, nodes int, force bool) error {
+	if nodes > 0 || force {
 		return nil
 	}
 	var existingCount int

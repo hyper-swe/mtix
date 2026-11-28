@@ -147,26 +147,40 @@ func validateExportHistory(data *ExportData) error {
 		live[taskHistoryKey(&data.Nodes[i])] = true
 	}
 	for i := range data.Nodes {
-		n := &data.Nodes[i]
-		for _, e := range n.History {
-			if e.TaskUID != taskHistoryKey(n) {
-				return fmt.Errorf("history entry %q on task %s names another task: %w", e.ID, n.ID, model.ErrInvalidInput)
-			}
-			if err := checkHistoryEntry(e); err != nil {
-				return err
-			}
+		if err := checkNodeHistory(&data.Nodes[i]); err != nil {
+			return err
 		}
 	}
 	for _, e := range data.History {
-		if live[e.TaskUID] {
-			return fmt.Errorf("history entry %q in the top-level list names task %s, which the file holds: %w",
-				e.ID, e.TaskUID, model.ErrInvalidInput)
+		if err := checkOrphanHistory(e, live[e.TaskUID]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkNodeHistory validates the entries a node carries: each names the node's
+// own task and is well formed.
+func checkNodeHistory(n *exportNode) error {
+	for _, e := range n.History {
+		if e.TaskUID != taskHistoryKey(n) {
+			return fmt.Errorf("history entry %q on task %s names another task: %w", e.ID, n.ID, model.ErrInvalidInput)
 		}
 		if err := checkHistoryEntry(e); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// checkOrphanHistory validates one top-level entry; namesLive reports whether
+// the file holds the task it names.
+func checkOrphanHistory(e exportHistoryEntry, namesLive bool) error {
+	if namesLive {
+		return fmt.Errorf("history entry %q in the top-level list names task %s, which the file holds: %w",
+			e.ID, e.TaskUID, model.ErrInvalidInput)
+	}
+	return checkHistoryEntry(e)
 }
 
 // checkHistoryEntry validates one entry's own fields: all present, kind and

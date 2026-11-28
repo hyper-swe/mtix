@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -177,6 +178,9 @@ func checkRelayPublishing(ctx context.Context) (bool, string) {
 		return false, relayDoctorHint(err)
 	}
 	if _, err := stack.Publisher.PublishPending(ctx); err != nil {
+		if errors.Is(err, publisher.ErrPublishBusy) {
+			return true, "publishing (another publisher holds the publish lock)"
+		}
 		return false, relayDoctorHint(err)
 	}
 	return true, "publishing"

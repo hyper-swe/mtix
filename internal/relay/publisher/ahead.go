@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"reflect"
 
 	"github.com/hyper-swe/mtix/internal/format"
@@ -60,7 +61,10 @@ func decodeExact(b []byte) (any, error) {
 	if err := dec.Decode(&v); err != nil {
 		return nil, err
 	}
-	if dec.More() {
+	// More() is false before a closing ] or }, so it cannot tell the end
+	// of input from stray closers; only an EOF token can (FR-21 §6.2a
+	// item 3: nothing but whitespace may follow the value).
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return nil, errors.New("trailing data after the JSON value")
 	}
 	return v, nil

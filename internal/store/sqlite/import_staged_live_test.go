@@ -273,6 +273,18 @@ func stagedQueryCases() []stagedQueryCase {
 		{name: "liveOrphanPageSQL", sql: liveOrphanPageSQL, args: []any{"", "", "", 8}, store: true},
 		{name: "liveHistoryEntrySQL", sql: liveHistoryEntrySQL, args: []any{"entry"}, uses: "sqlite_autoindex_task_history", store: true},
 		{name: "liveInboxEventSQL", sql: liveInboxEventSQL, args: []any{"ev"}, uses: "sqlite_autoindex_sync_events", store: true},
+		{name: "liveHistoryEventSQL", sql: liveHistoryEventSQL, args: []any{"u", "e", "f"}, uses: "idx_task_history_event", store: true},
+		{name: "liveHistoryCutoffSQL", sql: liveHistoryCutoffSQL, args: []any{"u"}, uses: "sqlite_autoindex_history_retention_cutoff", store: true},
+		{name: "liveNodeHasSQL", sql: liveNodeHasSQL, args: []any{"LIV-1"}, uses: "sqlite_autoindex_nodes_1", store: true},
+		{name: "liveAgentSQL", sql: liveAgentSQL, args: []any{"a"}, uses: "sqlite_autoindex_agents_1", store: true},
+		{name: "liveSessionSQL", sql: liveSessionSQL, args: []any{"s"}, uses: "sqlite_autoindex_sessions_1", store: true},
+		{name: "stagedHistClearSQL", sql: stagedHistClearSQL, scans: 1},
+		{name: "stagedHistAddSQL", sql: stagedHistAddSQL, args: []any{"i", "e", []byte("b")}},
+		{name: "stagedHistFirstSQL", sql: stagedHistFirstSQL, args: []any{"i"}, uses: "sqlite_autoindex_stage_hist_1"},
+		{name: "stagedHistBadSQL", sql: stagedHistBadSQL, args: []any{"i"}, uses: "sqlite_autoindex_stage_hist_1"},
+		{name: "stagedHistPageSQL", sql: stagedHistPageSQL, args: []any{0, 8}, uses: "PRIMARY KEY"},
+		{name: "stagedHistGroupSQL", sql: stagedHistGroupSQL, args: []any{"e"}, uses: "stage_hist_evk"},
+		{name: "stagedHistGroupRestSQL", sql: stagedHistGroupRestSQL, args: []any{"e", "i"}, uses: "stage_hist_evk"},
 		{name: "liveCountNodesSQL", sql: liveCountNodesSQL, scans: 1, store: true},
 		{name: "liveCountDepsSQL", sql: liveCountDepsSQL, scans: 1, store: true},
 		{name: "liveCountAgentsSQL", sql: liveCountAgentsSQL, scans: 1, store: true},
@@ -340,7 +352,7 @@ func TestStagedQueries_NoStatementIsBuiltInCode(t *testing.T) {
 	call := regexp.MustCompile(`(?:Exec|Query|QueryRow)Context\(\s*([^,]+),\s*([^,)]+)`)
 	named := regexp.MustCompile(`^(?:staged|live|stage)[A-Za-z]*SQL$`)
 	calls := 0
-	for _, name := range []string{"import_staged_validate.go", "import_staged_live.go", "import_staged_count.go"} {
+	for _, name := range []string{"import_staged_validate.go", "import_staged_live.go", "import_staged_count.go", "import_staged_history.go"} {
 		src, err := os.ReadFile(name)
 		require.NoError(t, err)
 		for _, m := range call.FindAllStringSubmatch(string(src), -1) {

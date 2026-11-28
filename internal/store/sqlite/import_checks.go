@@ -140,8 +140,9 @@ func (s *Store) refuseEmptyCount(ctx context.Context, nodes int, force bool) err
 // by storeChecksumTx (import_staged_live.go), which equals Export's checksum on
 // every store (TestStoreChecksum_MatchesExportChecksum), and the change count by
 // Store.DryRunStaged (import_staged_count.go), which reads the staged rows
-// instead of an ExportData and is zero where this count is zero
-// (TestDryRunStaged_ZeroExactlyWhenTheInMemoryCountIsZero). It is not the same
+// instead of an ExportData and is zero exactly when this count is zero
+// (TestDryRunStaged_ZeroExactlyWhenTheInMemoryCountIsZero and
+// TestDryRunStaged_HistoryTheUnionSkipsCountsNothing). It is not the same
 // number when non-zero: total_changes also counts the rows of the search index
 // and of the progress roll-up, which only running the writes reveals.
 func (s *Store) countImportChanges(ctx context.Context, data *ExportData, mode ImportMode,

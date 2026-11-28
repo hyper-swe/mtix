@@ -30,18 +30,25 @@ type StagedDryRun struct {
 // anything. plannedMoves is the number of local tasks the plan renumbers first
 // (each is a change).
 //
-// The count is zero where countImportChanges is zero (pinned over every case of
-// TestDryRunStaged_ZeroExactlyWhenTheInMemoryCountIsZero): a merge counts a
-// node only where mergeImportNode writes it (the content hash differs, or the
+// The count is zero exactly when the in-memory import would change nothing, that
+// is when countImportChanges is zero (pinned over every case of
+// TestDryRunStaged_ZeroExactlyWhenTheInMemoryCountIsZero and of
+// TestDryRunStaged_HistoryTheUnionSkipsCountsNothing): a merge counts a node
+// only where mergeImportNode writes it (the content hash differs, or the
 // annotations or activity grow, or a uid is adopted, or the node's workflow
 // values differ), so a node that only differs in status-neutral columns under an
-// equal content hash counts nothing, and a replace counts every row it deletes
-// and writes. The two counts are NOT equal when non-zero: countImportChanges
-// reads SQLite's total_changes, which also counts the rows the search index and
-// the progress roll-up write, and those cannot be known without running the
-// writes; this count is the number of rows that would change, never lower than
-// one for an import that writes. It runs in a transaction it rolls back, as
-// countImportChanges does, and refuses the same colliding inbox journal first.
+// equal content hash counts nothing; it counts a history entry only where the
+// union stores it, so an entry the union skips (dated past the clock-skew limit,
+// trimmed by a local retention cutoff, a malformed retention marker, a legacy
+// key, an event key the store or the file already holds, an id the file repeats
+// with other content) counts nothing; and a replace counts the rows of the store
+// and of the file, a row both hold once. Where non-zero it counts each changed,
+// added or removed node, dependency and history entry exactly once; it is NOT
+// equal to countImportChanges, which reads SQLite's total_changes and so also
+// counts the rows the search index and the progress roll-up write, which cannot
+// be known without running the writes (MTIX-2.3.2.3.2 settles the number). It
+// runs in a transaction it rolls back, as countImportChanges does, and refuses
+// the same colliding inbox journal first.
 func (s *Store) DryRunStaged(ctx context.Context, st *StagedExport, mode ImportMode, plannedMoves int) (StagedDryRun, error) {
 	if st == nil {
 		return StagedDryRun{}, fmt.Errorf("staged import is nil: %w", model.ErrInvalidInput)
@@ -88,28 +95,94 @@ func (s *Store) countRowChanges(ctx context.Context, tx *sql.Tx, st *StagedExpor
 	return nodes + deps, err
 }
 
-// countReplaceRows counts the live rows a replace deletes (agents, sessions,
-// dependencies, nodes and counters) and the file's rows it writes.
+// countReplaceRows counts the rows a replace touches (agents, sessions,
+// dependencies, nodes and counters), each once: a row the store and the file
+// both hold is deleted and written again, one change, not two.
 func (s *Store) countReplaceRows(ctx context.Context, tx *sql.Tx, st *StagedExport) (int64, error) {
-	total := int64(st.NodeCount()+st.counts[stageDeps]) + int64(len(st.Header.Agents)+len(st.Header.Sessions))
-	for _, count := range []func(context.Context, *sql.Tx) (int64, error){
-		func(ctx context.Context, tx *sql.Tx) (int64, error) { return stagedCount(ctx, tx, liveCountNodesSQL) },
-		func(ctx context.Context, tx *sql.Tx) (int64, error) { return stagedCount(ctx, tx, liveCountDepsSQL) },
-		func(ctx context.Context, tx *sql.Tx) (int64, error) { return stagedCount(ctx, tx, liveCountAgentsSQL) },
-		func(ctx context.Context, tx *sql.Tx) (int64, error) {
-			return stagedCount(ctx, tx, liveCountSessionsSQL)
-		},
-		func(ctx context.Context, tx *sql.Tx) (int64, error) {
-			return stagedCount(ctx, tx, liveCountSequencesSQL)
-		},
-	} {
-		n, err := count(ctx, tx)
-		if err != nil {
-			return 0, err
-		}
-		total += n
+	nodes, err := unionCount(ctx, tx, liveCountNodesSQL, st.NodeCount(), func(c *survivors) error {
+		return st.eachStagedNode(ctx, st.db, func(_ int, n *exportNode) error { return c.note(liveNodeHasSQL, n.ID) })
+	})
+	if err != nil {
+		return 0, err
 	}
-	return total, nil
+	deps, err := unionCount(ctx, tx, liveCountDepsSQL, st.counts[stageDeps], func(c *survivors) error {
+		return st.eachStagedRow(ctx, stageDeps, func(body []byte) error {
+			d, decodeErr := decodeStaged[exportDep](body, "dependency")
+			if decodeErr != nil {
+				return decodeErr
+			}
+			return c.note(liveDepSQL, d.FromID, d.ToID, d.DepType)
+		})
+	})
+	if err != nil {
+		return 0, err
+	}
+	header, err := countHeaderUnion(ctx, tx, st)
+	if err != nil {
+		return 0, err
+	}
+	sequences, err := stagedCount(ctx, tx, liveCountSequencesSQL) // rebuilt from the file, never carried by it
+	return nodes + deps + header + sequences, err
+}
+
+// countHeaderUnion counts the agents and sessions of the store and of the file's
+// header, each once.
+func countHeaderUnion(ctx context.Context, tx *sql.Tx, st *StagedExport) (int64, error) {
+	agents, err := unionCount(ctx, tx, liveCountAgentsSQL, len(st.Header.Agents), func(c *survivors) error {
+		for _, a := range st.Header.Agents {
+			if noteErr := c.note(liveAgentSQL, a.AgentID); noteErr != nil {
+				return noteErr
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	sessions, err := unionCount(ctx, tx, liveCountSessionsSQL, len(st.Header.Sessions), func(c *survivors) error {
+		for _, x := range st.Header.Sessions {
+			if noteErr := c.note(liveSessionSQL, x.ID); noteErr != nil {
+				return noteErr
+			}
+		}
+		return nil
+	})
+	return agents + sessions, err
+}
+
+// survivors counts the rows of the file that the store holds too.
+type survivors struct {
+	ctx context.Context
+	tx  *sql.Tx
+	n   int64
+}
+
+// note counts the file's row as a survivor when the lookup (a constant of
+// import_staged_sql.go) finds it in the store.
+func (c *survivors) note(query string, args ...any) error {
+	missing, err := absent(c.ctx, c.tx, query, args...)
+	if err != nil {
+		return err
+	}
+	if !missing {
+		c.n++
+	}
+	return nil
+}
+
+// unionCount returns the number of rows of the store (the count statement) and
+// of the file (fileRows) together, a row in both counted once: walk calls
+// c.note for each row of the file.
+func unionCount(ctx context.Context, tx *sql.Tx, liveCountSQL string, fileRows int, walk func(c *survivors) error) (int64, error) {
+	live, err := stagedCount(ctx, tx, liveCountSQL)
+	if err != nil {
+		return 0, err
+	}
+	c := &survivors{ctx: ctx, tx: tx}
+	if err := walk(c); err != nil {
+		return 0, err
+	}
+	return live + int64(fileRows) - c.n, nil
 }
 
 // stagedCount runs a row-count statement (a constant of import_staged_sql.go).
@@ -194,54 +267,16 @@ func (s *Store) countNewDeps(ctx context.Context, tx *sql.Tx, st *StagedExport) 
 	return added, err
 }
 
-// countHistoryAndInbox counts the staged history entries (on nodes, and
-// top-level) and inbox events the store lacks: both modes union them in.
+// countHistoryAndInbox counts the history entries (on nodes, and top-level) the
+// union would store, and the inbox events the store lacks: both modes union
+// them in (countHistoryEntries).
 func (s *Store) countHistoryAndInbox(ctx context.Context, tx *sql.Tx, st *StagedExport) (int64, error) {
-	nodes, err := countNodeHistory(ctx, tx, st)
-	if err != nil {
-		return 0, err
-	}
-	orphans, err := countOrphanHistory(ctx, tx, st)
+	history, err := s.countHistoryEntries(ctx, tx, st)
 	if err != nil {
 		return 0, err
 	}
 	inbox, err := countInboxEvents(ctx, tx, st)
-	return nodes + orphans + inbox, err
-}
-
-// countNodeHistory counts the entries on staged nodes that the import would add.
-func countNodeHistory(ctx context.Context, tx *sql.Tx, st *StagedExport) (int64, error) {
-	var added int64
-	err := st.eachStagedNode(ctx, st.db, func(_ int, n *exportNode) error {
-		for _, e := range n.History {
-			missing, lookupErr := newHistoryEntry(ctx, tx, e)
-			if lookupErr != nil {
-				return lookupErr
-			}
-			if missing {
-				added++
-			}
-		}
-		return nil
-	})
-	return added, err
-}
-
-// countOrphanHistory counts the top-level staged entries that the import would add.
-func countOrphanHistory(ctx context.Context, tx *sql.Tx, st *StagedExport) (int64, error) {
-	var added int64
-	err := st.eachStagedRow(ctx, stageHistory, func(body []byte) error {
-		e, decodeErr := decodeStaged[exportHistoryEntry](body, "history entry")
-		if decodeErr != nil {
-			return decodeErr
-		}
-		missing, lookupErr := newHistoryEntry(ctx, tx, e)
-		if missing {
-			added++
-		}
-		return lookupErr
-	})
-	return added, err
+	return history + inbox, err
 }
 
 // countInboxEvents counts the inbox events of the journal the store lacks.
@@ -260,17 +295,6 @@ func countInboxEvents(ctx context.Context, tx *sql.Tx, st *StagedExport) (int64,
 		}
 	}
 	return added, nil
-}
-
-// newHistoryEntry reports whether the import would add entry e: the union
-// skips an entry keyed by a legacy dot id, and one whose id the store holds. It
-// counts the entries the union may skip for another reason (a retention cutoff,
-// the clock-skew limit) as added: a count that is high is safe.
-func newHistoryEntry(ctx context.Context, tx *sql.Tx, e exportHistoryEntry) (bool, error) {
-	if isLegacyHistoryKey(e.TaskUID) {
-		return false, nil
-	}
-	return absent(ctx, tx, liveHistoryEntrySQL, e.ID)
 }
 
 // absent reports whether the lookup query (a constant of import_staged_sql.go)

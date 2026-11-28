@@ -59,6 +59,10 @@ type StackConfig struct {
 	// back to an in-process lock, which does not cover other processes.
 	LockDir string
 
+	// LockWait bounds how long the publisher waits for a held publish
+	// lock; zero takes the publisher's default.
+	LockWait time.Duration
+
 	// Now stamps quarantined records at ingest (MTIX-268); nil takes the wall clock.
 	Now func() time.Time
 }
@@ -142,6 +146,7 @@ func Open(cfg StackConfig) (*Stack, error) {
 		BatchLimit:      cfg.BatchLimit,
 		Logger:          log,
 		Lock:            publishLock(cfg.LockDir),
+		LockWait:        cfg.LockWait,
 	})
 	if err != nil {
 		return nil, err
@@ -179,7 +184,8 @@ func (s *Stack) Pass(ctx context.Context) (Result, error) {
 const PublishLockName = "relay-publish.lock"
 
 // publishLock builds the cross-process publish lock for lockDir, or nil
-// (the in-process lock) when no directory is configured.
+// (the publisher then keeps a lock of its own) when no directory is
+// configured.
 func publishLock(lockDir string) publisher.PublishLock {
 	if lockDir == "" {
 		return nil

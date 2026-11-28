@@ -112,8 +112,9 @@ type Config struct {
 	Logger *slog.Logger
 
 	// Lock is the per-store publish lock (FR-21 §6.2a item 7), shared by
-	// every process that publishes for this store. Nil takes an
-	// in-process lock per journal.
+	// every process that publishes for this store. Nil takes a lock of
+	// its own for this one publisher (NewProcessLock); publishers that
+	// must exclude each other in one process share one value.
 	Lock PublishLock
 
 	// LockWait bounds how long an entry point waits for the lock; zero
@@ -176,6 +177,9 @@ func New(cfg Config) (*Publisher, error) {
 	}
 	if cfg.BatchLimit <= 0 {
 		cfg.BatchLimit = defaultBatchLimit
+	}
+	if cfg.Lock == nil {
+		cfg.Lock = NewProcessLock()
 	}
 	log := cfg.Logger
 	if log == nil {

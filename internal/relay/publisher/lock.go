@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"reflect"
 	"sync"
 	"time"
 )
@@ -29,35 +28,29 @@ const (
 	lockPollEvery   = 20 * time.Millisecond
 )
 
-// processLocks backs publishers built without a PublishLock: one mutex
-// per journal, so even then two publishers on one store never overlap.
-var processLocks sync.Map
-
-func processLockFor(j Journal) *sync.Mutex {
-	key := any(j)
-	if !reflect.TypeOf(j).Comparable() {
-		key = reflect.TypeOf(j)
+// NewProcessLock returns an in-process PublishLock backed by its own
+// mutex (FR-21 §6.2a item 7). Publishers that must exclude each other
+// inside one process share one value; it holds no package state, so a
+// caller that wants isolation simply builds another. Production wires
+// the cross-process file lock instead.
+func NewProcessLock() PublishLock {
+	var mu sync.Mutex
+	return func() (func() error, error) {
+		if !mu.TryLock() {
+			return nil, ErrPublishBusy
+		}
+		return func() error { mu.Unlock(); return nil }, nil
 	}
-	m, _ := processLocks.LoadOrStore(key, &sync.Mutex{})
-	return m.(*sync.Mutex) //nolint:errcheck // only *sync.Mutex is stored
 }
 
 // lockStore takes the publish lock, waiting up to wait for a holder to
-// finish. It never returns success without the lock.
+// finish. The wait is a bounded number of polls (wait / lockPollEvery),
+// so no wall clock is read here; a zero wait is exactly one try. It
+// never returns success without the lock.
 func (p *Publisher) lockStore(ctx context.Context, wait time.Duration) (func(), error) {
-	take := p.cfg.Lock
-	if take == nil {
-		m := processLockFor(p.cfg.Journal)
-		take = func() (func() error, error) {
-			if !m.TryLock() {
-				return nil, ErrPublishBusy
-			}
-			return func() error { m.Unlock(); return nil }, nil
-		}
-	}
-	deadline := time.Now().Add(wait)
-	for {
-		release, err := take()
+	polls := int(wait / lockPollEvery)
+	for i := 0; ; i++ {
+		release, err := p.cfg.Lock()
 		if err == nil {
 			return func() {
 				if relErr := release(); relErr != nil {
@@ -68,7 +61,7 @@ func (p *Publisher) lockStore(ctx context.Context, wait time.Duration) (func(), 
 		if !errors.Is(err, ErrPublishBusy) {
 			return nil, fmt.Errorf("take the relay publish lock: %w", err)
 		}
-		if !time.Now().Before(deadline) {
+		if i >= polls {
 			return nil, err
 		}
 		select {

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hyper-swe/mtix/internal/relay/publisher"
 	"github.com/hyper-swe/mtix/internal/relay/tick"
 	"github.com/hyper-swe/mtix/internal/sync/pushlock"
 	"github.com/stretchr/testify/require"
@@ -22,16 +23,15 @@ func TestStack_PublishLockIsSharedAcrossStacks(t *testing.T) {
 	lockDir := t.TempDir()
 	cfg := r.config()
 	cfg.LockDir = lockDir
+	cfg.LockWait = 60 * time.Millisecond
 	stack, err := tick.Open(cfg)
 	require.NoError(t, err)
 
 	held, err := pushlock.AcquireNamed(lockDir, tick.PublishLockName)
 	require.NoError(t, err)
-	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
-	defer cancel()
-	n, err := stack.Publisher.PublishPending(ctx)
+	n, err := stack.Publisher.PublishPending(context.Background())
 	require.Zero(t, n)
-	require.Error(t, err, "a publisher that cannot take the lock must not publish")
+	require.ErrorIs(t, err, publisher.ErrPublishBusy, "a publisher that cannot take the lock must not publish")
 	require.NoError(t, held.Release())
 
 	n, err = stack.Publisher.PublishPending(context.Background())

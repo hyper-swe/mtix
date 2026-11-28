@@ -75,6 +75,7 @@ func TestPublishLock_SecondPublisherWaitsOutAMidBatchPublisher(t *testing.T) {
 	g := &gateJournal{fakeJournal: lockRows(), gate: make(chan struct{}), entered: make(chan struct{})}
 	cfg := fakeConfig(t, g)
 	cfg.MaxSegmentBytes = 1
+	cfg.Lock = publisher.NewProcessLock()
 	cfgB := cfg
 	cfgB.LockWait = 100 * time.Millisecond
 	a, err := publisher.New(cfg)
@@ -121,6 +122,7 @@ func TestPublishLock_ConcurrentPublishersNeverDuplicateAnRS(t *testing.T) {
 	cfg := fakeConfig(t, f)
 	cfg.MaxSegmentBytes = 1
 	cfg.BatchLimit = 2
+	cfg.Lock = publisher.NewProcessLock()
 	var wg sync.WaitGroup
 	for i := 0; i < 4; i++ {
 		p, err := publisher.New(cfg)
@@ -217,6 +219,50 @@ func TestPublishLock_EveryEntryPointHoldsTheLock(t *testing.T) {
 			require.Zero(t, hj.hits.Load(), "a publisher that could not take the lock touched the cursor")
 		})
 	}
+}
+
+// TestPublishLock_OnCommitNeverWaitsOnAHeldLock: the post-commit trigger
+// runs inside a store commit, so it makes exactly one attempt and returns
+// at once even when the configured wait is long.
+func TestPublishLock_OnCommitNeverWaitsOnAHeldLock(t *testing.T) {
+	var attempts atomic.Int32
+	cfg := fakeConfig(t, lockRows())
+	cfg.LockWait = 10 * time.Second
+	cfg.Lock = func() (func() error, error) {
+		attempts.Add(1)
+		return nil, publisher.ErrPublishBusy
+	}
+	p, err := publisher.New(cfg)
+	require.NoError(t, err)
+
+	start := time.Now()
+	p.OnCommit()()
+
+	require.Equal(t, int32(1), attempts.Load(), "OnCommit must try the lock once and not poll")
+	require.Less(t, time.Since(start), 5*time.Second, "OnCommit waited on a held lock")
+}
+
+// TestNew_NilLock_EachPublisherKeepsItsOwnLock: with no Lock configured a
+// publisher excludes only itself (no package-level registry), and
+// NewProcessLock values are independent of one another.
+func TestNew_NilLock_EachPublisherKeepsItsOwnLock(t *testing.T) {
+	first := publisher.NewProcessLock()
+	release, err := first()
+	require.NoError(t, err)
+	_, err = first()
+	require.ErrorIs(t, err, publisher.ErrPublishBusy)
+
+	second := publisher.NewProcessLock()
+	release2, err := second()
+	require.NoError(t, err, "a second lock value must not share the first one's state")
+	require.NoError(t, release2())
+	require.NoError(t, release())
+
+	p, err := publisher.New(fakeConfig(t, lockRows()))
+	require.NoError(t, err)
+	n, err := p.PublishPending(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, 6, n)
 }
 
 // TestPublishLock_EveryExportedEntryPointTakesIt is the source scan: any

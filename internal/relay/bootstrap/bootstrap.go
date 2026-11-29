@@ -170,7 +170,11 @@ func ExportSnapshot(ctx context.Context, req ExportRequest) (ExportResult, error
 			ErrSnapshotTooLarge, len(body), maxBytes)
 	}
 
-	dir, err := segment.EnsureDir(req.RelayDir, DirName)
+	root, err := segment.ResolveRoot(req.RelayDir)
+	if err != nil {
+		return ExportResult{}, fmt.Errorf("export snapshot: %w", err)
+	}
+	dir, err := segment.EnsureDir(root, DirName)
 	if err != nil {
 		return ExportResult{}, fmt.Errorf("export snapshot: %w", err)
 	}

@@ -241,3 +241,32 @@ func TestHostDispatcher_BoardIDCreated_RekeysSameStore(t *testing.T) {
 	require.Zero(t, f.dials)
 	require.Zero(t, f.hooks)
 }
+
+// An unlist between selecting a checkout and applying its queued requests must win.
+func TestHostDispatcher_UnlistedDuringOpen_StalePassCannotListAgain(t *testing.T) {
+	for _, kind := range []string{"fallback rekey", "queued list"} {
+		t.Run(kind, func(t *testing.T) {
+			ctx := t.Context()
+			f := newHostFixture(t)
+			if kind == "fallback rekey" {
+				row := oplocal.ListedBoard{Key: f.instance, StoreInstanceID: f.instance, Path: f.root}
+				require.NoError(t, f.state.WriteJSON("boards", oplocal.DispatchBoards{Listed: []oplocal.ListedBoard{row}}))
+			} else {
+				payload, err := json.Marshal(map[string]string{"agent_id": "worker", "harness": "codex", "lane_path": f.root})
+				require.NoError(t, err)
+				_, err = f.store.EnqueueAttachPending(ctx, sqlite.AttachPending{Kind: "list", BoardKey: f.key, Path: f.root, Payload: string(payload), QueuedAt: f.now.Format(time.RFC3339Nano)})
+				require.NoError(t, err)
+			}
+			dispatcher, err := service.NewHostDispatcher(service.HostDispatcherOptions{State: f.state, OpenBoard: func(context.Context, oplocal.ListedBoard) (*service.HostBoard, error) {
+				require.NoError(t, f.state.WriteJSON("boards", oplocal.DispatchBoards{}))
+				return f.board(), nil
+			}})
+			require.NoError(t, err)
+			passErr := dispatcher.Pass(ctx)
+			rows, err := f.state.ListedBoards(ctx)
+			require.NoError(t, err)
+			require.Empty(t, rows)
+			require.Error(t, passErr)
+		})
+	}
+}

@@ -79,7 +79,7 @@ func TestDoctor_DiagnosticInit_PreservesMirrorAndParsedFlags(t *testing.T) {
 		if assertEmptyWakeDoctorInfo(t, row["id"], row["status"], row["detail"], row["fix"]) || assertWakeSettingsDoctorInfo(t, row["id"], row["status"], row["detail"], row["fix"]) || assertWakeListenerDoctorInfo(t, row["id"], row["status"], row["fix"]) || assertWakeScannerDoctorInfo(t, row["id"], row["status"], row["fix"]) {
 			continue
 		}
-		assert.Contains(t, []string{"platform.windows", "docs.stale", "export.schema"}, row["id"])
+		assert.Contains(t, []string{"platform.windows", "docs.stale", "export.schema", "daemon.log.rotation"}, row["id"])
 	}
 	assert.Equal(t, "warn", doctorDocsRow(t, out.String())["status"])
 	data, err := os.ReadFile(mirror)

@@ -313,6 +313,37 @@ messages describe actual automatic publications; routine idle ticks produce no
 export-success lines at the default log level. Direct explicit exports retain
 their timestamp contract.
 
+The daemon also writes its own log, `.mtix/logs/daemon.log`, through a built-in
+size-capped rotator, so this log needs no administrator setup on any platform.
+It rotates at `daemon.log.max_size` (default `10MiB`; a whole number of bytes or
+a number with a `KiB`, `MiB` or `GiB` suffix, from 64KiB to 1GiB) and keeps
+`daemon.log.keep` rotated files (default `5`, from 1 to 100), named
+`daemon.log.1` (newest) to `daemon.log.N`. Together the files never exceed
+max_size x (keep+1), 60 MiB by default. They are owner-only (mode 0600) and
+mtix never follows a symlink at those paths. Change the bounds with
+`mtix config set daemon.log.max_size 5MiB` and `mtix config set daemon.log.keep 3`,
+then restart the daemon (`mtix daemon stop`, then `mtix daemon start`); a
+restart also removes rotated files numbered above the new keep. A successful
+automatic export writes nothing to this log at the default level. The
+supervisor capture files described next now hold only output printed outside the
+logger, and crash output.
+
+`mtix doctor` always includes the `daemon.log.rotation` row. It passes, and says
+that no daemon own log has been written yet, while the daemon has logged
+nothing (a healthy daemon at the default level may never log). It warns, in
+text and `--json`, when the log files together exceed max_size x (keep+1),
+when a rotation or open failure is on record (the daemon records it in
+`.mtix/logs/daemon.log.rotation.json`, which the next successful rotation
+removes; while the file cannot be opened the daemon writes its log lines to
+stderr, which the supervisor capture holds), or when `.mtix/logs` or a log file
+is not a real directory or regular file. The row carries the byte totals and a
+fix made of commands computed from the current settings; `--fix` never deletes
+logs. To verify, run `mtix doctor --json` and check that the
+`daemon.log.rotation` row has status `pass`. If it warns, run its fix, then run
+doctor again until it passes. The deprecated `mtix sync daemon` alias writes the
+same capped log; only one daemon runs per project, and only the process that
+holds the daemon lock rotates the files.
+
 An automatic export of a board whose exported content has not changed since
 the last publication does no whole-board work: it does not export the store,
 decode or validate `tasks.json`, compute the export hashes, or (on Linux and

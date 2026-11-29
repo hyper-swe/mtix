@@ -86,6 +86,7 @@ Use --install to print a systemd unit (linux) or launchd plist
 func runSyncDaemon(ctx context.Context, stdout, stderr io.Writer,
 	args []string, opts transport.Options, intervalSec int, dispatchHooks bool, control ...daemonPassControl,
 ) (retErr error) {
+	defer func() { retErr = errors.Join(retErr, closeDaemonLogger()) }() // closes last, after the exporter stops logging
 	if err := syncDaemonPreflight(stderr, args); err != nil {
 		return err
 	}
@@ -98,6 +99,7 @@ func runSyncDaemon(ctx context.Context, stdout, stderr io.Writer,
 		return err
 	}
 	defer func() { retErr = errors.Join(retErr, owner.release()) }()
+	armDaemonLogger() // MTIX-259.2: the deprecated alias shares the capped log and the lock
 
 	// Mirror parity per FR-15.3 / MTIX-26.1: pulled events mutate the
 	// local store, so the daemon needs the same on-commit export wiring

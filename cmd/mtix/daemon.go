@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -80,10 +82,64 @@ Push and dispatch lock files and their data directory must be real and user-owne
 	return cmd
 }
 
+// isDaemonRunCommand reports whether cmd is `mtix daemon` itself, the
+// foreground loop, or its deprecated alias `mtix sync daemon`, and not one of
+// the service verbs (install, start, ...).
+func isDaemonRunCommand(cmd *cobra.Command) bool {
+	if cmd.Name() != "daemon" || cmd.Parent() == nil {
+		return false
+	}
+	parent := cmd.Parent()
+	return parent.Parent() == nil || (parent.Name() == "sync" && parent.Parent().Parent() == nil)
+}
+
+// armDaemonLogger lets the daemon's own log open and rotate its files. The
+// daemon calls it once it holds the daemon lifetime lock: until then (and in a
+// process that loses the lock) the logger writes only to stderr, so only the
+// lock holder ever rotates (MTIX-259.2).
+func armDaemonLogger() {
+	if app.daemonLog != nil {
+		app.daemonLog.Arm()
+	}
+}
+
+// installDaemonLogger routes the process logger to the daemon's own size-capped
+// log, .mtix/logs/daemon.log (MTIX-259.2). initApp calls it before any service
+// is built, so every service, including the sync export, logs through it.
+// The cap is daemon.log.max_size per file and daemon.log.keep rotated files,
+// so the log never exceeds max_size x (keep+1). The supervisor capture files
+// (daemon.out.log, daemon.err.log) keep only what is printed outside slog
+// and any crash output. A failure to set this up leaves the stderr logger in
+// place and says so there: the daemon must still run.
+func installDaemonLogger(mtixDir, logLevel string, cfg *service.ConfigService) {
+	clock := func() time.Time { return time.Now().UTC() }
+	rot, err := newDaemonLogRotator(filepath.Join(mtixDir, "logs"), cfg.DaemonLogMaxSize(), cfg.DaemonLogKeep(), clock)
+	if err != nil {
+		app.logger.Warn("daemon own log disabled; logging to stderr", "error", err)
+		return
+	}
+	app.logger = slog.New(slog.NewTextHandler(rot, &slog.HandlerOptions{Level: parseLogLevel(logLevel)}))
+	rot.holdUntilArmed()
+	app.daemonLog = rot
+}
+
+// closeDaemonLogger closes the daemon's own log, if installDaemonLogger opened one.
+func closeDaemonLogger() error {
+	rot := app.daemonLog
+	if rot == nil {
+		return nil
+	}
+	app.daemonLog = nil
+	return rot.Close()
+}
+
 // runDaemon executes the pull-then-dispatch loop until ctx is cancelled.
 func runDaemon(ctx context.Context, stdout, stderr io.Writer,
 	args []string, opts transport.Options, intervalSec int, control ...daemonPassControl,
 ) (retErr error) {
+	// The daemon's own log (installDaemonLogger) closes last, after the
+	// exporter below has stopped logging.
+	defer func() { retErr = errors.Join(retErr, closeDaemonLogger()) }()
 	hub, err := daemonPreflight(args)
 	if err != nil {
 		return err
@@ -98,6 +154,7 @@ func runDaemon(ctx context.Context, stdout, stderr io.Writer,
 		return err
 	}
 	defer func() { retErr = errors.Join(retErr, owner.release()) }()
+	armDaemonLogger() // the lock holder alone may rotate the daemon's own log
 
 	// Mirror parity per FR-15.3 / MTIX-26.1: pulled events mutate the local
 	// store, so the daemon needs the same on-commit export wiring as the MCP

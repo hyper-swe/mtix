@@ -54,6 +54,7 @@ type appContext struct {
 	hooksDisp    *service.HooksDispatcher
 	wakeScanner  *service.WakeScanner // nil until this host has a registered identity (MTIX-112.17.37)
 	logger       *slog.Logger
+	daemonLog    *daemonLogRotator // the daemon's own size-capped log, set by installDaemonLogger (MTIX-259.2)
 	jsonOutput   bool
 	staleReason  string         // command-local unverified auto-import freshness, reset on each pre-run
 	outputScope  freshnessScope // explicit command mode; unknown commands receive no read metadata
@@ -228,6 +229,9 @@ func initApp(cmd *cobra.Command, logLevel string) error {
 	app.configSvc, err = service.NewConfigService(configPath)
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
+	}
+	if isDaemonRunCommand(cmd) {
+		installDaemonLogger(mtixDir, logLevel, app.configSvc) // MTIX-259.2: before any service takes app.logger
 	}
 
 	// A running or interrupted worktree enrolment owns the board: refuse before

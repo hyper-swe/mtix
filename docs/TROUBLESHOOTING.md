@@ -475,6 +475,8 @@ WARN, without `data`, and prints `mtix daemon status --listener`.
 - `api.rate_limit`
 - `author_id`
 - `context.token_estimator`
+- `daemon.log.keep`
+- `daemon.log.max_size`
 - `data.dir`
 - `data.soft_delete_retention`
 - `history.export`

@@ -28,6 +28,7 @@ func sqlBlocksOf(t *testing.T, doc string) []string {
 	var out []string
 	for _, block := range regexp.MustCompile("(?s)```sql\n(.*?)```").FindAllStringSubmatch(doc, -1) {
 		for _, line := range strings.Split(block[1], "\n") {
+			line = strings.TrimLeft(line, " ") // SQL fences can be nested under list items.
 			if !grantLike.MatchString(line) {
 				continue
 			}
@@ -65,4 +66,29 @@ func TestLeastPrivilegeGrantDocs_SecurityModelMatchesSkillAndProvenSet(t *testin
 		"the security model's SQL grants exactly the proven set")
 	require.Equal(t, sqlBlocksOf(t, skill), sqlBlocksOf(t, security),
 		"the security model carries the skill's GRANT statements verbatim")
+}
+
+func TestSecurityModel_AdopterChecklistIsOneList(t *testing.T) {
+	doc := strings.ReplaceAll(readRepoFile(t, securityModelPath), "\r\n", "\n")
+	_, section, found := strings.Cut(doc, "\n## Security checklist for adopters\n")
+	require.True(t, found, "adopter checklist heading is missing")
+	section, _, found = strings.Cut(section, "\n## Reporting security issues\n")
+	require.True(t, found, "heading after the adopter checklist is missing")
+
+	const item = "\n- [ ] "
+	first, last := strings.Index(section, item), strings.LastIndex(section, item)
+	require.GreaterOrEqual(t, first, 0, "adopter checklist has no items")
+	require.Greater(t, last, first, "adopter checklist has only one item")
+	for _, line := range strings.Split(section[first+1:last], "\n") {
+		// For a "- " list marker, two spaces keep a continuation block inside the item.
+		require.Truef(t, strings.TrimSpace(line) == "" || strings.HasPrefix(line, "- [ ] ") || strings.HasPrefix(line, "  "),
+			"adopter checklist is interrupted by an unindented line: %q", line)
+	}
+}
+
+func TestLeastPrivilegeGrantDocs_SyncDesignT4(t *testing.T) {
+	design := readRepoFile(t, "docs/SYNC-DESIGN.md")
+	t4 := regexp.MustCompile(`(?m)^\| T4 \|.*$`).FindString(design)
+	require.NotEmpty(t, t4, "SYNC-DESIGN.md must have a T4 threat-model row")
+	require.Contains(t, t4, "SELECT and INSERT on `sync_events` and INSERT on `sync_conflicts`, with no UPDATE or DELETE on either table")
 }

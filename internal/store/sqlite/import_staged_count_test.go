@@ -10,6 +10,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -172,6 +173,65 @@ func TestDryRunStaged_InboxEventsCount(t *testing.T) {
 	got, err := s.DryRunStaged(context.Background(), stageDoc(t, data), ImportModeMerge, 0)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), got.Changes)
+}
+
+// ackedInboxJournalOf is a journal of one inbox event addressed to agent-x,
+// acknowledged or not.
+func ackedInboxJournalOf(t *testing.T, acked bool) *InboxJournal {
+	t.Helper()
+	payload, err := json.Marshal(model.CommentPayload{To: "agent-x"})
+	require.NoError(t, err)
+	j := inboxJournalOf(t, string(payload))
+	j.Events[0].Acked = acked
+	if acked {
+		j.Events[0].AckedAt = "2026-01-02T00:00:00Z"
+	}
+	j.Checksum, err = inboxJournalChecksum(j)
+	require.NoError(t, err)
+	return j
+}
+
+// The import writes an agent_inbox_ack row for every acknowledged event of the
+// journal (importInboxEvent), including an event the store already holds: the
+// staged count is zero exactly when the in-memory import writes nothing, so an
+// acknowledgment the store lacks is a change and one it holds is not, and a new
+// acknowledged event is one change, not two (MTIX-2.3.2.3.1.2).
+func TestDryRunStaged_AnAckedInboxEventCountsExactlyWhenTheAckRowIsMissing(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name      string
+		stored    *InboxJournal // already restored into the store, or nil
+		wantStage int64
+		wantZero  bool
+	}{
+		{"event and ack row present", ackedInboxJournalOf(t, true), 0, true},
+		{"event present, ack row missing", ackedInboxJournalOf(t, false), 1, false},
+		{"event missing", nil, 1, false},
+	}
+	// Merge only: a replace counts every live row, so its count is never zero here.
+	for _, mode := range []ImportMode{ImportModeMerge} {
+		for _, tc := range cases {
+			t.Run(string(mode)+" "+tc.name, func(t *testing.T) {
+				s := liveStore(t, 2, false)
+				if tc.stored != nil {
+					require.NoError(t, s.WithTx(ctx, func(tx *sql.Tx) error {
+						return importInboxJournal(ctx, tx, tc.stored)
+					}))
+				}
+				data, err := s.Export(ctx, "", "")
+				require.NoError(t, err)
+				data.InboxJournal = ackedInboxJournalOf(t, true)
+				require.NoError(t, RecomputeExportChecksum(data))
+				want, _, err := s.countImportChanges(ctx, data, mode, localWrites{}, WorkflowResolution{})
+				require.NoError(t, err)
+				got, err := s.DryRunStaged(ctx, stageDoc(t, data), mode, 0)
+				require.NoError(t, err)
+				assert.Equal(t, tc.wantZero, want == 0, "in-memory count %d", want)
+				assert.Equal(t, tc.wantZero, got.Changes == 0, "staged count %d", got.Changes)
+				assert.Equal(t, tc.wantStage, got.Changes)
+			})
+		}
+	}
 }
 
 // An inbox event the store holds with other content stops the import before it

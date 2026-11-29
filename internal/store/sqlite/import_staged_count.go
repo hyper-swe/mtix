@@ -6,6 +6,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -279,22 +280,40 @@ func (s *Store) countHistoryAndInbox(ctx context.Context, tx *sql.Tx, st *Staged
 	return history + inbox, err
 }
 
-// countInboxEvents counts the inbox events of the journal the store lacks.
+// countInboxEvents counts the inbox events of the journal the store lacks, and
+// the acknowledged ones whose agent_inbox_ack row the store lacks: importInboxEvent
+// writes that row for every acknowledged event, one the store holds included. An
+// event is one change, counted once, whether or not its acknowledgment is new.
 func countInboxEvents(ctx context.Context, tx *sql.Tx, st *StagedExport) (int64, error) {
 	if st.Header.InboxJournal == nil {
 		return 0, nil
 	}
 	var added int64
 	for _, e := range st.Header.InboxJournal.Events {
-		missing, err := absent(ctx, tx, liveInboxEventSQL, e.EventID)
+		changes, err := inboxEventWrites(ctx, tx, e)
 		if err != nil {
 			return 0, err
 		}
-		if missing {
+		if changes {
 			added++
 		}
 	}
 	return added, nil
+}
+
+// inboxEventWrites reports whether importInboxEvent writes a row for e: the
+// event itself when the store lacks it, else its acknowledgment when e is acked
+// and the store lacks the ack row.
+func inboxEventWrites(ctx context.Context, tx *sql.Tx, e inboxJournalEvent) (bool, error) {
+	missing, err := absent(ctx, tx, liveInboxEventSQL, e.EventID)
+	if err != nil || missing || !e.Acked {
+		return missing, err
+	}
+	var payload model.CommentPayload
+	if err = json.Unmarshal([]byte(e.Payload), &payload); err != nil {
+		return false, fmt.Errorf("decode restored inbox recipient: %w", err)
+	}
+	return absent(ctx, tx, liveInboxAckSQL, payload.To, e.EventID)
 }
 
 // absent reports whether the lookup query (a constant of import_staged_sql.go)

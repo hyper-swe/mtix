@@ -273,6 +273,7 @@ func stagedQueryCases() []stagedQueryCase {
 		{name: "liveOrphanPageSQL", sql: liveOrphanPageSQL, args: []any{"", "", "", 8}, store: true},
 		{name: "liveHistoryEntrySQL", sql: liveHistoryEntrySQL, args: []any{"entry"}, uses: "sqlite_autoindex_task_history", store: true},
 		{name: "liveInboxEventSQL", sql: liveInboxEventSQL, args: []any{"ev"}, uses: "sqlite_autoindex_sync_events", store: true},
+		{name: "liveInboxAckSQL", sql: liveInboxAckSQL, args: []any{"agent", "ev"}, uses: "sqlite_autoindex_agent_inbox_ack", store: true},
 		{name: "liveHistoryEventSQL", sql: liveHistoryEventSQL, args: []any{"u", "e", "f"}, uses: "idx_task_history_event", store: true},
 		{name: "liveHistoryCutoffSQL", sql: liveHistoryCutoffSQL, args: []any{"u"}, uses: "sqlite_autoindex_history_retention_cutoff", store: true},
 		{name: "liveNodeHasSQL", sql: liveNodeHasSQL, args: []any{"LIV-1"}, uses: "sqlite_autoindex_nodes_1", store: true},

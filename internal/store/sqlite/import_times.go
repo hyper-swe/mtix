@@ -25,16 +25,30 @@ func validateExportTimes(data *ExportData) error {
 		}
 	}
 	for _, d := range data.Dependencies {
-		if err := checkRequiredTime(d.CreatedAt); err != nil {
-			return fmt.Errorf("import rejected: dependency %s->%s created_at %w", d.FromID, d.ToID, err)
+		if err := validateDepTime(d); err != nil {
+			return err
 		}
 	}
-	for _, a := range data.Agents {
+	return validateAgentSessionTimes(data.Agents, data.Sessions)
+}
+
+// validateDepTime checks the created_at of one exported dependency.
+func validateDepTime(d exportDep) error {
+	if err := checkRequiredTime(d.CreatedAt); err != nil {
+		return fmt.Errorf("import rejected: dependency %s->%s created_at %w", d.FromID, d.ToID, err)
+	}
+	return nil
+}
+
+// validateAgentSessionTimes checks the time values of the exported agents,
+// then those of the sessions.
+func validateAgentSessionTimes(agents []exportAgent, sessions []exportSession) error {
+	for _, a := range agents {
 		if err := checkStorableTime(a.LastHeartbeat); err != nil {
 			return fmt.Errorf("import rejected: agent %s last_heartbeat %w", a.AgentID, err)
 		}
 	}
-	for _, sess := range data.Sessions {
+	for _, sess := range sessions {
 		if err := checkRequiredTime(sess.StartedAt); err != nil {
 			return fmt.Errorf("import rejected: session %s started_at %w", sess.ID, err)
 		}

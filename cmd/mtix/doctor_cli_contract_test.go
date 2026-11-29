@@ -177,13 +177,15 @@ func TestDoctorCLI_Unconfigured_DocumentAndRetainedWakeInfoExitZero(t *testing.T
 			out := doctorCLIExecute(t, root, "", append([]string{"doctor"}, flags...)...)
 			assert.Equal(t, 0, out.exit, out.stderr)
 			rows := doctorCLIRows(t, out.stdout)
-			wantRows := 16 // docs, wake.scanner, 5 wake rows and the 9 wake.listener rows (8 plus stalled, MTIX-112.40.12)
+			wantRows := 17 // daemon.log.rotation (MTIX-259.2, always present), docs, wake.scanner, 5 wake rows and the 9 wake.listener rows (8 plus stalled, MTIX-112.40.12)
 			if runtime.GOOS == "windows" {
 				wantRows++
 				assert.Equal(t, "platform.windows", rows[0]["id"])
 				assert.Equal(t, "info", rows[0]["status"])
 			}
 			require.Len(t, rows, wantRows)
+			require.Equal(t, "daemon.log.rotation", rows[len(rows)-17]["id"])
+			assert.Equal(t, "pass", rows[len(rows)-17]["status"], "a board with no daemon log passes explicitly")
 			assert.Equal(t, "docs.stale", rows[len(rows)-16]["id"])
 			assert.Equal(t, "warn", rows[len(rows)-16]["status"])
 
@@ -230,6 +232,10 @@ func TestDoctorCLI_BrokenRelay_OnlyApplicableRowsExitTwo(t *testing.T) {
 		}
 		if row["id"] == "docs.stale" {
 			assert.Equal(t, "warn", row["status"])
+			continue
+		}
+		if row["id"] == "daemon.log.rotation" { // MTIX-259.2: always present, local only
+			assert.Equal(t, "pass", row["status"])
 			continue
 		}
 		if row["id"] == "daemon.detached-listener" {

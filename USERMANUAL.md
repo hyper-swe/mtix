@@ -1782,6 +1782,8 @@ runs this program for you. Whether a Stop hook re-arms the waiter after a wake-d
 | `agent.stale_threshold` | `24h` | Duration before agent is considered stale |
 | `agent.stuck_timeout` | `0` (disabled) | Auto-unclaim stuck agents after this duration |
 | `session.timeout` | `4h` | Max session duration before auto-end |
+| `daemon.log.max_size` | `10MiB` | Size at which the daemon's own log `.mtix/logs/daemon.log` rotates: bytes, or a number with a `KiB`, `MiB` or `GiB` suffix, from 64KiB to 1GiB. Restart the daemon to apply |
+| `daemon.log.keep` | `5` | Rotated daemon log files kept (1 to 100). The daemon log never exceeds max_size x (keep+1) |
 | `data.soft_delete_retention` | `720h` (30 days) | Time before soft-deleted nodes are purged |
 | `sync.keep_roles` | (none) | Comma-separated hub roles that `mtix sync harden` leaves with their access (see "Hub privileges"); PUBLIC, data-API and `pg_` roles are refused. Setting it turns on strict mode: the doctor's `hub-privileges` check then fails, instead of warning, whenever `mtix sync harden` would report a finding, or when the check cannot run |
 | `sync.hub_contact` | `activity` | When `mtix daemon` contacts the hub: `activity`, `interval:<duration>` (at least 1s) or `manual`. A board created before this key keeps contacting the hub at the daemon's own `--interval` until you set it; `mtix config get sync.hub_contact` shows that. |
@@ -3578,6 +3580,37 @@ inode intact, including after restart. Debug-only `sync_export_completed`
 messages describe actual automatic publications; routine idle ticks produce no
 export-success lines at the default log level. Direct explicit exports retain
 their timestamp contract.
+
+The daemon also writes its own log, `.mtix/logs/daemon.log`, through a built-in
+size-capped rotator, so this log needs no administrator setup on any platform.
+It rotates at `daemon.log.max_size` (default `10MiB`; a whole number of bytes or
+a number with a `KiB`, `MiB` or `GiB` suffix, from 64KiB to 1GiB) and keeps
+`daemon.log.keep` rotated files (default `5`, from 1 to 100), named
+`daemon.log.1` (newest) to `daemon.log.N`. Together the files never exceed
+max_size x (keep+1), 60 MiB by default. They are owner-only (mode 0600) and
+mtix never follows a symlink at those paths. Change the bounds with
+`mtix config set daemon.log.max_size 5MiB` and `mtix config set daemon.log.keep 3`,
+then restart the daemon (`mtix daemon stop`, then `mtix daemon start`); a
+restart also removes rotated files numbered above the new keep. A successful
+automatic export writes nothing to this log at the default level. The
+supervisor capture files described next now hold only output printed outside the
+logger, and crash output.
+
+`mtix doctor` always includes the `daemon.log.rotation` row. It passes, and says
+that no daemon own log has been written yet, while the daemon has logged
+nothing (a healthy daemon at the default level may never log). It warns, in
+text and `--json`, when the log files together exceed max_size x (keep+1),
+when a rotation or open failure is on record (the daemon records it in
+`.mtix/logs/daemon.log.rotation.json`, which the next successful rotation
+removes; while the file cannot be opened the daemon writes its log lines to
+stderr, which the supervisor capture holds), or when `.mtix/logs` or a log file
+is not a real directory or regular file. The row carries the byte totals and a
+fix made of commands computed from the current settings; `--fix` never deletes
+logs. To verify, run `mtix doctor --json` and check that the
+`daemon.log.rotation` row has status `pass`. If it warns, run its fix, then run
+doctor again until it passes. The deprecated `mtix sync daemon` alias writes the
+same capped log; only one daemon runs per project, and only the process that
+holds the daemon lock rotates the files.
 
 An automatic export of a board whose exported content has not changed since
 the last publication does no whole-board work: it does not export the store,

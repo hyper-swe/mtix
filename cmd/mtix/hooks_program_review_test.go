@@ -148,7 +148,11 @@ func TestDoctor_ProgramsCheck(t *testing.T) {
 	var generic []map[string]any
 	require.NoError(t, json.Unmarshal(raw, &generic))
 	for _, row := range generic {
-		require.ElementsMatch(t, []string{"id", "status", "detail", "fix"}, keysOfMap(row))
+		want := []string{"id", "status", "detail", "fix"}
+		if row["id"] == "daemon.log.rotation" { // MTIX-259.2: carries its byte totals in data
+			want = append(want, "data")
+		}
+		require.ElementsMatch(t, want, keysOfMap(row))
 	}
 }
 

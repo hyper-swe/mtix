@@ -7,6 +7,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { Node } from "../types";
 import { StatusIcon } from "./StatusIcon";
 import { NodeID } from "./NodeID";
+import { progressPercent } from "../utils/progressPercent";
 import { useProjectOptional } from "../contexts/ProjectContext";
 import * as api from "../api";
 
@@ -248,7 +249,7 @@ export function NodeListView({ onSelectNode }: NodeListViewProps) {
                         <div
                           className="h-full rounded-full"
                           style={{
-                            width: `${Math.round(node.progress * 100)}%`,
+                            width: `${progressPercent(node.progress)}%`,
                             backgroundColor: "var(--color-status-done)",
                             transition: "width 300ms ease",
                           }}
@@ -258,7 +259,7 @@ export function NodeListView({ onSelectNode }: NodeListViewProps) {
                         className="text-[10px] tabular-nums w-7 text-right"
                         style={{ color: "var(--color-text-tertiary)" }}
                       >
-                        {Math.round(node.progress * 100)}%
+                        {progressPercent(node.progress)}%
                       </span>
                     </div>
                   </td>

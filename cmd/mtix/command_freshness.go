@@ -79,7 +79,7 @@ func fixedCommandFreshness(path string) freshnessScope {
 		return freshnessProtocol
 	case "agent allow", "agent deny", "agent heartbeat", "agent register", "agent unregister", "annotate",
 		"backup", "cancel", "claim", "comment", "config delete", "config set",
-		"create", "dispatcher install", "dispatcher start", "dispatcher stop", "dispatcher uninstall", "daemon install", "daemon start", "daemon stop", "daemon uninstall",
+		"create", "dispatcher install", "dispatcher start", "dispatcher stop", "dispatcher uninstall", "dispatcher unlist", "daemon install", "daemon start", "daemon stop", "daemon uninstall",
 		"decompose", "defer", "delete", "dep add", "dep remove", "docs generate", "hooks allow-origin",
 		"done", "export", "gc", "import", "inbox ack", "inbox lease acquire",
 		"inbox lease release", "init", "micro", "migrate", "plugin install",

@@ -165,6 +165,15 @@ func (a syncApplier) mirrorIncomingEvent(ctx context.Context, tx *sql.Tx, e *mod
 	status := model.SyncStatusApplied
 	if a.fromRelay {
 		status = model.SyncStatusPending
+		// MTIX-289.1.2.3 (G1): a relay auto-unblock the hub has no blocker
+		// for is relay-only: mirrored applied, never forwarded.
+		never, err := relayUnblockNeverForwards(ctx, tx, e)
+		if err != nil {
+			return fmt.Errorf("relay forward decision %s: %w", format.EventID(e.EventID), err)
+		}
+		if never {
+			return a.writeIncomingEvent(ctx, tx, e, model.SyncStatusApplied)
+		}
 	}
 	if err := a.writeIncomingEvent(ctx, tx, e, status); err != nil || !a.fromRelay {
 		return err

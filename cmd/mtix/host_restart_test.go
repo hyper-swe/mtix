@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/hyper-swe/mtix/internal/attach"
+	"github.com/hyper-swe/mtix/internal/testutil"
 )
 
 func TestHostDispatcher_ServiceRestart_UsesRestartVerb(t *testing.T) {
@@ -50,7 +51,7 @@ func TestHostDispatcher_ChangedTarget_SelfRestartOnlyUnderReliableSupervisor(t *
 			initRegistrationApp(t)
 			state, err := operatorState()
 			require.NoError(t, err)
-			path := filepath.Join(t.TempDir(), "mtix")
+			path := filepath.Join(testutil.PrivateTempDir(t), "mtix")
 			require.NoError(t, os.WriteFile(path, []byte("original"), 0700))
 			physical, err := attach.ValidateShimTarget(path, os.Getuid())
 			require.NoError(t, err)

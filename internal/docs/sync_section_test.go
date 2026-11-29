@@ -72,6 +72,18 @@ func TestDocsGenerate_SyncSectionWhenHubConfigured(t *testing.T) {
 	}
 }
 
+func TestSyncRecoveryLostAcknowledgementGuidance(t *testing.T) {
+	const note = "After a lost confirmation a push's `conflicts` count can read 0; `mtix sync conflicts list` shows the conflicts."
+	for _, name := range []string{"agents.md.tmpl", "claude.md.tmpl"} {
+		t.Run(name, func(t *testing.T) {
+			body, err := embeddedTemplates.ReadFile("templates/" + name)
+			require.NoError(t, err)
+			require.True(t, strings.Contains(string(body), "apart from held push events. "+note),
+				"the pending-queue recovery routine must say: %s", note)
+		})
+	}
+}
+
 // TestDocsGenerate_SyncSectionPointerOtherwise: with no hub DSN source, the
 // managed SYNC section is one line that points at the mtix-sync skill and
 // holds no push or pull routine (MTIX-95.8.1).

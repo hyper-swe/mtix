@@ -30,6 +30,16 @@ const (
 
 var fixedTime = time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC)
 
+// resolvedRoot returns dir with symlinks resolved once, which is the path
+// relay code reports (MTIX-321). t.TempDir() is itself under a symlink on
+// macOS (/var -> /private/var), so expectations name the resolved root.
+func resolvedRoot(t *testing.T, dir string) string {
+	t.Helper()
+	resolved, err := filepath.EvalSymlinks(dir)
+	require.NoError(t, err)
+	return resolved
+}
+
 func newStore(t *testing.T) *sqlite.Store {
 	t.Helper()
 	st, err := sqlite.New(filepath.Join(t.TempDir(), "store.db"), slog.Default())
@@ -77,7 +87,7 @@ func TestExportSnapshot_LandsInsideTheRelay(t *testing.T) {
 
 	res, err := bootstrap.ExportSnapshot(context.Background(), exportReq(relayDir, st))
 	require.NoError(t, err)
-	require.Equal(t, filepath.Join(relayDir, bootstrap.DirName), filepath.Dir(res.Path))
+	require.Equal(t, filepath.Join(resolvedRoot(t, relayDir), bootstrap.DirName), filepath.Dir(res.Path))
 	require.Positive(t, res.Bytes)
 
 	raw, err := os.ReadFile(res.Path)
@@ -546,15 +556,71 @@ func TestExportSnapshot_SymlinkedBootstrapDir_RefusesBeforeWriting(t *testing.T)
 // TestExportSnapshot_MissingRelayRoot_IsCreated verifies that a relay
 // root that does not exist yet is created, with its missing ancestors,
 // as before the symlink refusal (MTIX-305).
+//
+// MTIX-321.7: a root that does not exist yet is not resolved (segment.
+// ResolveRoot returns it unchanged), so the snapshot lands under the
+// spelling given. The root is therefore built from the RESOLVED temp
+// parent, so expectation and code agree on every OS (macOS temp dirs sit
+// under the /var -> /private/var symlink). The symlinked-parent case
+// reproduces that layout on Linux and records the raw-spelling behaviour.
 func TestExportSnapshot_MissingRelayRoot_IsCreated(t *testing.T) {
-	relayDir := filepath.Join(t.TempDir(), "a", "relay")
-	st := newStore(t)
-	seedNodes(t, st, 1)
+	tests := []struct {
+		name     string
+		mkParent func(t *testing.T) string
+	}{
+		{"resolved parent", func(t *testing.T) string { return resolvedRoot(t, t.TempDir()) }},
+		{"symlinked parent", func(t *testing.T) string {
+			link := filepath.Join(t.TempDir(), "parent-link")
+			require.NoError(t, os.Symlink(t.TempDir(), link))
+			return link
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			relayDir := filepath.Join(tt.mkParent(t), "a", "relay")
+			st := newStore(t)
+			seedNodes(t, st, 1)
 
-	res, err := bootstrap.ExportSnapshot(context.Background(), exportReq(relayDir, st))
-	require.NoError(t, err)
-	require.FileExists(t, res.Path)
-	require.Equal(t, filepath.Join(relayDir, bootstrap.DirName), filepath.Dir(res.Path))
+			res, err := bootstrap.ExportSnapshot(context.Background(), exportReq(relayDir, st))
+			require.NoError(t, err)
+			require.FileExists(t, res.Path)
+			require.Equal(t, filepath.Join(relayDir, bootstrap.DirName), filepath.Dir(res.Path))
+		})
+	}
+}
+
+// TestExportSnapshot_RelayRootSpelling_SnapshotLandsUnderResolvedRoot is
+// MTIX-321.7: the relay root is resolved once, so the snapshot directory
+// is under the resolved root, never under the raw spelling. On macOS the
+// temp root is itself a symlink (/var -> /private/var); the symlinked-root
+// case reproduces that on every OS.
+func TestExportSnapshot_RelayRootSpelling_SnapshotLandsUnderResolvedRoot(t *testing.T) {
+	tests := []struct {
+		name        string
+		mkRoot      func(t *testing.T) string
+		wantDiffers bool // the raw spelling must differ from the resolved root
+	}{
+		{"plain directory", func(t *testing.T) string { return t.TempDir() }, false},
+		{"symlinked root", func(t *testing.T) string {
+			link := filepath.Join(t.TempDir(), "relay-link")
+			require.NoError(t, os.Symlink(t.TempDir(), link))
+			return link
+		}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			relayDir := tt.mkRoot(t)
+			st := newStore(t)
+			seedNodes(t, st, 1)
+
+			res, err := bootstrap.ExportSnapshot(context.Background(), exportReq(relayDir, st))
+			require.NoError(t, err)
+			require.Equal(t, filepath.Join(resolvedRoot(t, relayDir), bootstrap.DirName), filepath.Dir(res.Path))
+			if tt.wantDiffers {
+				require.NotEqual(t, relayDir, resolvedRoot(t, relayDir))
+			}
+		})
+	}
 }
 
 // TestExportSnapshot_SymlinkedRelayRoot_IsFollowed verifies a relay root

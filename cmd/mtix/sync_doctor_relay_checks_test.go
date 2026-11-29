@@ -32,7 +32,10 @@ const diagnosticRetired = "2123456789abcdef-retired"
 func initDiagnosticRelay(t *testing.T, authenticated bool) (string, *metadata.Relay) {
 	t.Helper()
 	initTestApp(t)
-	dir := t.TempDir()
+	// Relay commands resolve the root once (MTIX-321), so the fixture
+	// names the resolved root: t.TempDir() is under a symlink on macOS.
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
 	setDiagnosticConfig(t, "sync.relay.dir", dir)
 	setDiagnosticConfig(t, "sync.relay.peer_id", diagnosticSelf)
 	doc, err := metadata.Init(metadata.InitConfig{

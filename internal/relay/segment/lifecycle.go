@@ -30,9 +30,11 @@ const (
 
 	// StateCorrupt is a segment whose bytes failed validation where an
 	// in-flight append cannot explain it (§5.4). Terminal in this
-	// layer: recovery mints new segments (republish, re-bootstrap)
-	// rather than repairing this one, because in-place repair on a
-	// bridged medium races a remote cache no writer can see (§5.5).
+	// layer: this layer never repairs it in place, because in-place repair
+	// on a bridged medium races a remote cache no writer can see (§5.5).
+	// New segments (republish, reset-peer, a clone) do not clear it, since
+	// the reader stops at the damaged file first; restoring the original
+	// bytes does (MTIX-265.1).
 	StateCorrupt
 )
 

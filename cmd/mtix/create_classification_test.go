@@ -38,6 +38,8 @@ func TestCreateCLI_ClassificationAndAssignment(t *testing.T) {
 			if kind != "" {
 				assert.Contains(t, shown, "Issue type:")
 				assert.Contains(t, shown, kind)
+			} else {
+				assert.NotRegexp(t, `(?m)^Issue type:`, shown)
 			}
 		})
 	}

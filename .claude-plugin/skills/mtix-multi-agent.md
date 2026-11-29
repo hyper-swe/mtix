@@ -156,10 +156,12 @@ Doctor shows these rows only when they apply:
   process clears on its own; a lone `mtix.db-wal` or `mtix.db-shm` file left
   behind by a crash goes away after any normal mtix command (for example `mtix
   doctor`), which replays it. (3) Both identities exist and differ (the store
-  was recreated or replaced, for example rebuilt from an export): no mtix
-  command re-lists a board under a new store identity, so put the original
-  store file (`.mtix/data/mtix.db`) back from a backup or from the previous
-  copy of the checkout. Reading the identity creates no file next to the store
+  was recreated or replaced, for example rebuilt from an export). If the
+  operator trusts the replacement, run `mtix dispatcher unlist --yes <absolute-checkout-path>`
+  from a host shell, using the physical checkout path printed by doctor. This
+  removes the old listing and any enrollment for that checkout. Then run
+  `mtix agent register <agent-id>` in the checkout to list the new store for
+  local scanning. Unlist records an unlist audit entry that earlier builds do not read, so after an unlist the host registry is not readable by an older mtix (forward-only: do not roll back the binary after using it). A repeat unlist of the same path reports not found and is safe to ignore. To keep the previous identity, restore the original store from backup. Reading the identity creates no file next to the store
   (no WAL or shm); it tries up to three times, 15 ms apart, before it declines,
   so a busy store is not declined by chance. Run `mtix doctor` again until the
   row is gone.
@@ -212,7 +214,9 @@ Doctor shows these rows only when they apply:
   a row whose fix starts with STOP prints no command (see below).
   The lock fix is `mtix doctor --fix`: it moves the lock aside, never removes
   it, only when it is not a regular file (nothing can hold it) and refuses a lock
-  that a live enrollment holds. A regular lock that cannot be probed cannot be
+  that a live enrollment holds.
+  The move is not atomic with its check, and this is accepted: a lock a live enrolment creates in a microsecond window is moved under the aside name (enroll.lock.unprobeable) and the fix puts it back by checking the lock path and then renaming, which is itself not atomic; if a third process took a fresh lock at the lock path first, the put-back is refused and the fix fails with an error naming the aside file, and a lock created between that check and the rename is replaced, so two holders can exist; after a refused put-back the held lock stays under the aside name for the rest of that enrolment, so later probes see the lock as free, other commands can write until the enrolment writes its marker, and a second enrolment can run at the same time, and doctor does not report the aside file afterwards; run the fix with no other mtix process in the worktree, and run one enrolment at a time.
+  A regular lock that cannot be probed cannot be
   proven unheld, so its row asks the project maintainer instead of printing a command; the prose
   also names the lock directory, because its owner or a link there fails the probe too.
   While the marker is torn or the lock cannot be probed, doctor prints its rows

@@ -42,7 +42,11 @@ type DoctorCheck struct {
 	Reply          *service.ReplyStatus         `json:"reply,omitempty"`
 }
 
-// DoctorReport aggregates the health checks per FR-18 / MTIX-15.7.3.
+// DoctorReport aggregates local, Postgres hub, and relay health checks
+// (FR-18 and FR-21). Hub checks cover reachability, schema, triggers, and
+// privileges. Relay checks cover configuration and, when configured, directory
+// reachability, relay metadata, and peer health. The checks reported depend on
+// configuration and what the doctor can reach, so there is no fixed count.
 type DoctorReport struct {
 	OverallPass bool          `json:"pass"`
 	Checks      []DoctorCheck `json:"checks"`
@@ -54,10 +58,13 @@ type DoctorReport struct {
 // observe the sentinel without the process being killed.
 var errDoctorChecksFailed = errors.New("doctor checks failed")
 
-// syncDoctorLong is the help text of `mtix sync doctor`: every check, the
-// connect budget and when a check warns or fails (FR-18, MTIX-95.1,
-// MTIX-95.7, MTIX-95.44).
-const syncDoctorLong = `Run health checks against the local store and the BYO Postgres hub:
+// syncDoctorLong describes the local, hub, and relay checks, the hub
+// connect budget, and when a check warns or fails.
+const syncDoctorLong = `Run health checks for the local store, the BYO Postgres hub, and the relay.
+There is no fixed number of checks: the report depends on configuration
+and what the doctor can reach.
+
+Local and hub checks include:
 
   PG reachable           - opens pool + Ping
   Schema current         - sync_projects table exists with expected columns,
@@ -188,6 +195,12 @@ it, an mtix object owned by another role, and a membership through which
 a role can reach every table. If the hub is reachable but the check cannot
 run, it is a WARN by default and fails in strict mode. The check contacts
 the hub only while the doctor runs.
+
+Relay checks: when sync.relay.dir is unset, relay configured passes.
+When set, the doctor checks whether the relay directory is reachable
+and its relay record is readable. If both checks pass, it checks the
+key, publishing, peers, medium, continuity, poll cadence, snapshots,
+and privacy. Local checks also report quarantined relay records.
 
 Exit code: 0 on all-pass, including checks that pass with a WARN; 2 if
 any check fails. --json output for agents and CI consumption.`

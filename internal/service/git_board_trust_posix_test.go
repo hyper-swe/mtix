@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/hyper-swe/mtix/internal/store/sqlite"
+	"github.com/hyper-swe/mtix/internal/testutil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -128,7 +129,7 @@ func boardReadyPID(t *testing.T, path string, cancel context.CancelFunc) int {
 }
 
 func TestMergeBaseBoard_TrustMetadata_RequiresExistingDirectory(t *testing.T) {
-	root := t.TempDir()
+	root := testutil.PrivateTempDir(t)
 	err := boardOwnedMode(filepath.Join(root, "absent"), false)
 	require.ErrorIs(t, err, ErrNoMergeBase)
 	require.Contains(t, err.Error(), "metadata unavailable")
@@ -139,9 +140,7 @@ func TestMergeBaseBoard_TrustMetadata_RequiresExistingDirectory(t *testing.T) {
 	err = boardOwnedMode(file, true)
 	require.ErrorIs(t, err, ErrNoMergeBase)
 	require.Contains(t, err.Error(), "untrusted Git directory")
-	// t.TempDir honors the process umask; a permissive umask (e.g. 0002)
-	// leaves it group-writable, which the trust check correctly rejects.
-	require.NoError(t, os.Chmod(root, 0700))
+	// The private directory stays 0700 under any umask (MTIX-254.1).
 	require.NoError(t, boardOwnedMode(root, true))
 }
 

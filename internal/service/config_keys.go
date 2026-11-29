@@ -60,6 +60,8 @@ var validConfigKeys = map[string]bool{
 	"context.token_estimator":      true,
 	"logging.file":                 true,
 	"logging.level":                true,
+	"daemon.log.max_size":          true, // MTIX-259.2
+	"daemon.log.keep":              true, // MTIX-259.2
 	"progress.weighted":            true,
 	"ui.default_depth":             true,
 	"ui.collapse_done":             true,
@@ -111,6 +113,14 @@ var valueValidators = map[string]func(string) error{
 	},
 	"sync.listen_max_idle": func(v string) error {
 		_, err := ParseListenMaxIdle(v)
+		return err
+	},
+	DaemonLogMaxSizeKey: func(v string) error { // MTIX-259.2
+		_, err := ParseDaemonLogMaxSize(v)
+		return err
+	},
+	DaemonLogKeepKey: func(v string) error { // MTIX-259.2
+		_, err := ParseDaemonLogKeep(v)
 		return err
 	},
 	"history.export":               validateHistoryExport,     // MTIX-95.31.19.5
@@ -189,8 +199,13 @@ var configDefaults = map[string]string{
 	"context.token_estimator":  "chars4",
 	"logging.file":             ".mtix/logs/mtix.log",
 	"logging.level":            "info",
-	"progress.weighted":        "false",
-	"ui.default_depth":         "3",
-	"ui.collapse_done":         "false",
-	"ui.theme":                 "system",
+	// MTIX-259.2: the daemon's own log is capped at max_size x (keep+1) =
+	// 60 MiB. Liberal beta defaults; the values equal
+	// DefaultDaemonLogMaxSize and DefaultDaemonLogKeep (asserted by test).
+	"daemon.log.max_size": "10MiB",
+	"daemon.log.keep":     "5",
+	"progress.weighted":   "false",
+	"ui.default_depth":    "3",
+	"ui.collapse_done":    "false",
+	"ui.theme":            "system",
 }

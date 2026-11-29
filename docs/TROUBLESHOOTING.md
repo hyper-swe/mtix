@@ -145,10 +145,12 @@ Doctor shows these rows only when they apply:
   process clears on its own; a lone `mtix.db-wal` or `mtix.db-shm` file left
   behind by a crash goes away after any normal mtix command (for example `mtix
   doctor`), which replays it. (3) Both identities exist and differ (the store
-  was recreated or replaced, for example rebuilt from an export): no mtix
-  command re-lists a board under a new store identity, so put the original
-  store file (`.mtix/data/mtix.db`) back from a backup or from the previous
-  copy of the checkout. Reading the identity creates no file next to the store
+  was recreated or replaced, for example rebuilt from an export). If the
+  operator trusts the replacement, run `mtix dispatcher unlist --yes <absolute-checkout-path>`
+  from a host shell, using the physical checkout path printed by doctor. This
+  removes the old listing and any enrollment for that checkout. Then run
+  `mtix agent register <agent-id>` in the checkout to list the new store for
+  local scanning. Unlist records an unlist audit entry that earlier builds do not read, so after an unlist the host registry is not readable by an older mtix (forward-only: do not roll back the binary after using it). A repeat unlist of the same path reports not found and is safe to ignore. To keep the previous identity, restore the original store from backup. Reading the identity creates no file next to the store
   (no WAL or shm); it tries up to three times, 15 ms apart, before it declines,
   so a busy store is not declined by chance. Run `mtix doctor` again until the
   row is gone.
@@ -201,7 +203,9 @@ Doctor shows these rows only when they apply:
   a row whose fix starts with STOP prints no command (see below).
   The lock fix is `mtix doctor --fix`: it moves the lock aside, never removes
   it, only when it is not a regular file (nothing can hold it) and refuses a lock
-  that a live enrollment holds. A regular lock that cannot be probed cannot be
+  that a live enrollment holds.
+  The move is not atomic with its check, and this is accepted: a lock a live enrolment creates in a microsecond window is moved under the aside name (enroll.lock.unprobeable) and the fix puts it back by checking the lock path and then renaming, which is itself not atomic; if a third process took a fresh lock at the lock path first, the put-back is refused and the fix fails with an error naming the aside file, and a lock created between that check and the rename is replaced, so two holders can exist; after a refused put-back the held lock stays under the aside name for the rest of that enrolment, so later probes see the lock as free, other commands can write until the enrolment writes its marker, and a second enrolment can run at the same time, and doctor does not report the aside file afterwards; run the fix with no other mtix process in the worktree, and run one enrolment at a time.
+  A regular lock that cannot be probed cannot be
   proven unheld, so its row asks the project maintainer instead of printing a command; the prose
   also names the lock directory, because its owner or a link there fails the probe too.
   While the marker is torn or the lock cannot be probed, doctor prints its rows
@@ -413,7 +417,7 @@ Each of them resolves the refusal. `mtix sync` shows the last refusal, its kind,
 
 ## File relay (experimental)
 
-If a peer's newest segment is empty or has a partial header, the reader retries it on the next poll. Once a later segment from that peer is visible, the earlier segment is sealed. An incomplete header there stalls ingest for that peer with `RELAY_SEGMENT_CORRUPT`, even if the later segment is complete. If the complete header of that sealed segment arrives later, it clears on the next tick without a republish or a clone. A publisher killed while it was creating a segment file leaves a newest segment with an incomplete header and no record; on restart the publisher replaces that file itself under the same segment number (a segment holding records is never touched), so no operator step is needed and a reader that already saw the short file retries it and converges once. Short content that does not begin like a segment header is not replaced and still stops the publisher with an error naming the file. After a publisher crash or restart leaves a torn tail in a sealed segment, the reader applies every complete record once, never a partial one, and logs `reconciled torn seal` when the next segment of the same peer and publisher epoch resumes at or before the first missing record and its first record verifies. It then continues with no operator action. A torn tail the successor does not explain, and any damage inside a sealed segment, still stalls that peer with `RELAY_SEGMENT_CORRUPT` (it is never skipped).
+If a peer's newest segment is empty or has a partial header, the reader retries it on the next poll. Once a later segment from that peer is visible, the earlier segment is sealed. An incomplete header there stalls ingest for that peer with `RELAY_SEGMENT_CORRUPT`, even if the later segment is complete. If the complete header of that sealed segment arrives later, it clears on the next tick without a republish or a clone. A publisher killed while it was creating a segment file leaves a newest segment with an incomplete header and no record; on restart the publisher replaces that file itself under the same segment number (a segment holding records is never touched), so no operator step is needed and a reader that already saw the short file retries it and converges once. Short content that does not begin like a segment header is not replaced and still stops the publisher with an error naming the file. After a publisher crash or restart leaves a torn tail in a sealed segment, the reader applies every complete record once, never a partial one, and logs `reconciled torn seal` when the next segment of the same peer and publisher epoch resumes at or before the first missing record and its first record verifies. It then continues with no operator action. A torn tail the successor does not explain, and any damage inside a sealed segment, still stalls that peer with `RELAY_SEGMENT_CORRUPT` (it is never skipped). Restore the original segment file from a backup of the relay medium (the next poll resumes by itself); in this build nothing else recovers a damaged segment that stays on the medium, so if no backup exists tell the user. `mtix sync relay republish` and `reset-peer` do not clear a damaged middle segment (they write after it and the reader stops at it first), and a new project cloned from a snapshot stops at it again.
 
 A store error while the reader applies a record is not a verdict about that record. If the local database is busy, the disk is full, an I/O error occurs or the poll is cancelled, `mtix sync relay tick` (or the daemon pass) fails with `apply relay record <peer> rs <n>: ...`. The record is not quarantined, the ingest cursor stays before it, and the next successful poll applies it exactly once. Records after it in that peer's stream wait. Only a record the apply path itself rejects as invalid is quarantined and skipped (see `relay quarantined records`). Free the disk or the lock and run `mtix sync relay tick` again; after a `fail-stop` error restart the mtix process first. There is nothing to resolve in the quarantine, and segment files are never edited or deleted for this.
 
@@ -475,6 +479,8 @@ WARN, without `data`, and prints `mtix daemon status --listener`.
 - `api.rate_limit`
 - `author_id`
 - `context.token_estimator`
+- `daemon.log.keep`
+- `daemon.log.max_size`
 - `data.dir`
 - `data.soft_delete_retention`
 - `history.export`

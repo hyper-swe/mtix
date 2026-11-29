@@ -6,6 +6,7 @@
  */
 
 import { useMemo } from "react";
+import { progressPercent } from "../utils/progressPercent";
 
 /** Get color class based on percentage range. */
 function getProgressColor(percent: number): string {
@@ -31,10 +32,8 @@ export function ProgressBar({
   showLabel = false,
   className = "",
 }: ProgressBarProps) {
-  const percent = useMemo(
-    () => Math.round(Math.max(0, Math.min(1, progress)) * 100),
-    [progress],
-  );
+  // Floors, so partial work never reads 100 (MTIX-296); aria value uses it too.
+  const percent = useMemo(() => progressPercent(progress), [progress]);
 
   const color = useMemo(() => getProgressColor(percent), [percent]);
 

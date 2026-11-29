@@ -2,6 +2,7 @@ import { useCallback, useRef, useEffect, useState } from "react";
 import type { TreeItem } from "../hooks/useNodeStore";
 import { StatusIcon } from "./StatusIcon";
 import { NodeID } from "./NodeID";
+import { progressPercent } from "../utils/progressPercent";
 import { useTheme } from "../contexts/ThemeContext";
 
 interface TreeViewProps {
@@ -282,7 +283,7 @@ function TreeRow({
           className="text-[10px] ml-1 shrink-0 tabular-nums"
           style={{ color: "var(--color-text-tertiary)" }}
         >
-          {Math.round(node.progress * 100)}%
+          {progressPercent(node.progress)}%
         </span>
       )}
     </div>

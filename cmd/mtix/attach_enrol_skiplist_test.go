@@ -35,6 +35,7 @@ func TestEnrolGuard_SkipListRegistry_RequiresStoreAccessAudit(t *testing.T) {
 		"mtix attach session-start", "mtix attach wait",
 		"mtix dispatcher", "mtix dispatcher install", "mtix dispatcher run",
 		"mtix dispatcher start", "mtix dispatcher status", "mtix dispatcher stop",
+		"mtix dispatcher unlist", // operator-local routing only
 		"mtix dispatcher uninstall", "mtix help", "mtix recover",
 	}, got, "initApp bypass changed: audit all new board-store opens before updating this registry contract")
 }

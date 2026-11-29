@@ -87,8 +87,9 @@ func TestProgressBar_NegativeProgress_ClampedToZero(t *testing.T) {
 	bar := ProgressBar(-1.0, 5)
 	assert.NotContains(t, bar, "█")
 	assert.Contains(t, bar, "░░░░░") // All empty (filled clamped to 0)
-	// Percentage displays raw value: -1.0 * 100 = -100%.
-	assert.Contains(t, bar, "-100%")
+	// MTIX-296: a negative value is clamped to 0%, never shown as -100%.
+	assert.Contains(t, bar, "] 0%")
+	assert.NotContains(t, bar, "-100%")
 }
 
 // TestProgressBar_ExcessiveProgress_ClampedToFull verifies excessive progress handling.
@@ -96,7 +97,9 @@ func TestProgressBar_ExcessiveProgress_ClampedToFull(t *testing.T) {
 	bar := ProgressBar(2.5, 5)
 	assert.NotContains(t, bar, "░")
 	assert.Contains(t, bar, "█████") // All filled
-	assert.Contains(t, bar, "250%")
+	// MTIX-296: a value above 1 is clamped to 100%, never shown as 250%.
+	assert.Contains(t, bar, "] 100%")
+	assert.NotContains(t, bar, "250%")
 }
 
 // TestProgressBar_LargeWidth_FormatsCorrectly verifies large progress bar.

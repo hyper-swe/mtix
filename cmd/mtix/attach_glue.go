@@ -69,7 +69,7 @@ func productionGlueDrain(ctx context.Context, d attach.GlueDecision) (retErr err
 	if instance == "" || d.BoardKey == "" {
 		return nil // a legacy store has no routing identity: nothing to drain
 	}
-	routing := &service.AttachRouting{State: st, Board: service.AttachBoard{Key: d.BoardKey, Path: d.BoardRoot}, LanePath: d.BoardRoot, StoreInstanceID: instance}
+	routing := &service.AttachRouting{State: st, Board: service.AttachBoard{Key: d.BoardKey, Path: d.BoardRoot}, LanePath: d.BoardRoot, StoreInstanceID: instance, RequireListed: true}
 	reg := service.NewRegistrationService(service.RegistrationDeps{Store: store, Clock: func() time.Time { return time.Now().UTC() }, Routing: routing})
 	if _, err := reg.DrainAttachPending(ctx, routing.Board); err != nil {
 		return fmt.Errorf("drain attach queue: %w", err)

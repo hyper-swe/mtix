@@ -78,7 +78,7 @@ func storeIdentityCheck(ctx context.Context, deps attachDoctorDeps) (service.Doc
 
 // identityDetailFix explains an identity-mismatch decline and names its
 // recovery. Only a store whose identity differs from the one listed needs the
-// original store back; a listing with no identity is completed by registering
+// operator to choose a trusted replacement or restore the original; a listing with no identity is completed by registering
 // from a normal shell, and a store that cannot be read as a plain store needs
 // its directories fixed (or any normal mtix command, if a side file is mid-open).
 func identityDetailFix(d attach.GlueDecision) (detail, fix string) {
@@ -90,10 +90,9 @@ func identityDetailFix(d attach.GlueDecision) (detail, fix string) {
 		return "this board is listed on this host, but its store cannot be read as a plain store (.mtix or .mtix/data is a symlink or missing, or the store file could not be read), so harness glue does nothing in this checkout",
 			"make .mtix and .mtix/data real directories that hold the store file (replace a symlink with the directory it points to); if the store was just in use, run any normal mtix command (for example mtix doctor) and check again"
 	}
-	// No mtix command re-lists a board under a new store identity: a listing
-	// keeps the identity it was made with.
 	return "this board is listed on this host, but its store has a different store identity than the listing records (the store was recreated or replaced), so harness glue does nothing in this checkout",
-		"restore the original store file (.mtix/data/mtix.db) from a backup or from the previous copy of this checkout; mtix has no command that re-lists a recreated store, so glue stays off here until the original store is back"
+		"if you trust the replacement, run mtix dispatcher unlist --yes " + shellQuote(d.StoreRoot) +
+			" from a host shell to remove the old listing and its enrollment, then run mtix agent register <agent-id> in that checkout to list the replacement; otherwise restore the original .mtix/data/mtix.db from backup"
 }
 
 // checkoutCheck registers glue.checkout when the directory's board is listed

@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/hyper-swe/mtix/internal/model"
@@ -78,6 +79,11 @@ const (
 // (node id; dependency from and to; history task uid, time and id), indexed so
 // the rows can be read back in the canonical checksum order. stage_ids holds
 // the non-UTF-8 id tuples of the elements of array src for ids_checksum.
+// stage_keys holds the history key of each node (uid, else id) for Validate.
+// stage_hist holds each distinct history entry of the file (node lists and
+// top-level) for DryRunStaged: its id, its event key (hex of task uid, event id
+// and field; NULL without an event id), whether the file repeats the id with
+// other content (bad), and its JSON.
 const stageSchemaSQL = `
 CREATE TABLE stage_rows (
 	kind INTEGER NOT NULL, ord INTEGER NOT NULL,
@@ -85,7 +91,11 @@ CREATE TABLE stage_rows (
 	PRIMARY KEY (kind, ord)) WITHOUT ROWID;
 CREATE INDEX stage_rows_key ON stage_rows (kind, k1, k2, k3);
 CREATE TABLE stage_ids (
-	src INTEGER NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL, hex TEXT NOT NULL);`
+	src INTEGER NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL, hex TEXT NOT NULL);
+CREATE TABLE stage_keys (k TEXT PRIMARY KEY) WITHOUT ROWID;
+CREATE TABLE stage_hist (
+	ord INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, evk TEXT, bad INTEGER NOT NULL DEFAULT 0, body BLOB NOT NULL);
+CREATE INDEX stage_hist_evk ON stage_hist (evk, bad, id);`
 
 // StagedExport is an export file staged in a disk-backed SQLite database.
 // Header holds every top-level field except the three staged arrays.
@@ -101,6 +111,7 @@ type StagedExport struct {
 	seen     [stageKindCount]bool // the array key has occurred in the file
 	replay   [stageKindCount]any  // *[]T decoded in memory, for a repeated array key
 	planned  atomic.Bool          // PlanImportStaged created its plan tables here (once)
+	histMu   sync.Mutex           // one DryRunStaged at a time uses stage_hist
 }
 
 // NodeCount returns the number of staged nodes.

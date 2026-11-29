@@ -39,6 +39,46 @@ type historyUnion struct {
 	fileConflictIDs                   []string
 }
 
+// newHistoryUnion returns a union whose clock limits are those of now; a zero
+// now applies no skew limit (a caller with no clock). Shared by the import
+// (insertExportHistory) and the staged dry run (countHistoryEntries), so both
+// skip the same entries.
+func newHistoryUnion(now time.Time) historyUnion {
+	u := historyUnion{}
+	if !now.IsZero() {
+		u.now = now.UTC().Format(historyTimeLayout)
+		u.latest = now.UTC().Add(historyFutureSkew).Format(historyTimeLayout)
+	}
+	return u
+}
+
+// beyondSkew reports whether e is dated past the clock-skew limit: the union
+// skips it and counts it as future.
+func (u *historyUnion) beyondSkew(e exportHistoryEntry) bool {
+	return u.latest != "" && e.TS > u.latest
+}
+
+// malformedRetentionMarker reports whether e is a retention_drop entry that is
+// not well formed: the union never stores it.
+func malformedRetentionMarker(e exportHistoryEntry) bool {
+	return e.Kind == string(model.HistoryKindRetentionDrop) && !validRetentionMarker(e.Field, e.Old, e.New)
+}
+
+// clampCutoff returns a stored retention cutoff as the union reads it: never
+// later than the store clock now (empty now: unchanged).
+func clampCutoff(cutoff, now string) string {
+	if now != "" && cutoff > now {
+		return now // recorded while this clock ran ahead
+	}
+	return cutoff
+}
+
+// entryTrimmed reports whether e is a change entry at or before the cutoff of
+// its task (known: the task has one).
+func entryTrimmed(cutoff string, known bool, e exportHistoryEntry) bool {
+	return known && e.Kind == string(model.HistoryKindChange) && e.TS <= cutoff
+}
+
 // uniqueEntries returns the file's history entries, node lists first and then
 // the top-level list, with each entry id once. Identical copies collapse to
 // one. An id the file repeats with different content is dropped whole, every
@@ -157,7 +197,7 @@ func isLegacyHistoryKey(key string) bool {
 // add unions one entry. The store's row is only ever read or inserted, never
 // updated or deleted.
 func (u *historyUnion) add(ctx context.Context, tx *sql.Tx, e exportHistoryEntry) error {
-	if u.latest != "" && e.TS > u.latest {
+	if u.beyondSkew(e) {
 		u.future++ // dated beyond the allowed clock skew
 		return nil
 	}
@@ -165,7 +205,7 @@ func (u *historyUnion) add(ctx context.Context, tx *sql.Tx, e exportHistoryEntry
 		u.legacy++
 		return nil
 	}
-	if e.Kind == string(model.HistoryKindRetentionDrop) && !validRetentionMarker(e.Field, e.Old, e.New) {
+	if malformedRetentionMarker(e) {
 		u.malformed++ // never stored, never a cutoff
 		return nil
 	}
@@ -307,10 +347,7 @@ func (u *historyUnion) loadCutoffs(ctx context.Context, tx *sql.Tx) (err error) 
 		if err := rows.Scan(&uid, &cutoff); err != nil {
 			return fmt.Errorf("scan history retention cutoff: %w", err)
 		}
-		if u.now != "" && cutoff > u.now {
-			cutoff = u.now // recorded while this clock ran ahead: never later than the clock
-		}
-		u.cutoffs[uid] = cutoff
+		u.cutoffs[uid] = clampCutoff(cutoff, u.now) // never later than the clock
 	}
 	return rows.Err()
 }
@@ -320,5 +357,5 @@ func (u *historyUnion) loadCutoffs(ctx context.Context, tx *sql.Tx) (err error) 
 // trimmed, which another replica's older export would bring back.
 func (u *historyUnion) trimmedByRetention(e exportHistoryEntry) bool {
 	cutoff, ok := u.cutoffs[e.TaskUID]
-	return ok && e.Kind == string(model.HistoryKindChange) && e.TS <= cutoff
+	return entryTrimmed(cutoff, ok, e)
 }

@@ -6,6 +6,7 @@
 
 import { useMemo } from "react";
 import { ProgressBar } from "./ProgressBar";
+import { progressPercent } from "../utils/progressPercent";
 
 export interface BreadcrumbProgressProps {
   /** Overall progress 0-1. */
@@ -24,10 +25,7 @@ export function BreadcrumbProgress({
   activeAgents,
   className = "",
 }: BreadcrumbProgressProps) {
-  const percent = useMemo(
-    () => Math.round(Math.max(0, Math.min(1, progress)) * 100),
-    [progress],
-  );
+  const percent = useMemo(() => progressPercent(progress), [progress]);
 
   return (
     <div

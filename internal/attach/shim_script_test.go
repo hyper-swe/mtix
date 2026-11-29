@@ -16,6 +16,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/hyper-swe/mtix/internal/testutil"
 )
 
 // shimFixture is a private directory holding a fake mtix target and a shim.
@@ -27,7 +29,7 @@ type shimFixture struct {
 
 func newShimFixture(t *testing.T) shimFixture {
 	t.Helper()
-	dir, err := filepath.EvalSymlinks(t.TempDir())
+	dir, err := filepath.EvalSymlinks(testutil.PrivateTempDir(t))
 	require.NoError(t, err)
 	bin := filepath.Join(dir, "bin")
 	require.NoError(t, os.Mkdir(bin, 0o700))
@@ -209,7 +211,7 @@ func makeLink(t *testing.T, dir, name, to string) string {
 // hostile repository could; the shim must never run it.
 func plantedRepo(t *testing.T) string {
 	t.Helper()
-	dir, err := filepath.EvalSymlinks(t.TempDir())
+	dir, err := filepath.EvalSymlinks(testutil.PrivateTempDir(t))
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "attach"), []byte("echo PWNED-from-repo-cwd\n"), 0o700)) //nolint:gosec // fixture script
 	return dir

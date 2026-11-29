@@ -9,6 +9,7 @@ import { useState, useMemo } from "react";
 import type { Stats } from "../types";
 import { ProgressBar } from "./ProgressBar";
 import { StatusIcon } from "./StatusIcon";
+import { progressPercent } from "../utils/progressPercent";
 import type { Status } from "../types";
 
 /** Time range for burndown/productivity charts. */
@@ -162,7 +163,7 @@ export function Dashboard({
                   backgroundColor: STATUS_COLORS[status] ?? "var(--color-border)",
                   transition: "width 300ms ease",
                 }}
-                title={`${status}: ${count} (${Math.round(pct)}%)`}
+                title={`${status}: ${count} (${progressPercent(count / totalNodes)}%)`}
                 data-testid={`bar-${status}`}
               />
             );
@@ -307,7 +308,7 @@ export function Dashboard({
                   className="text-xs tabular-nums shrink-0"
                   style={{ color: "var(--color-text-secondary)" }}
                 >
-                  {Math.round(story.progress * 100)}%
+                  {progressPercent(story.progress)}%
                 </span>
               </div>
             ))}

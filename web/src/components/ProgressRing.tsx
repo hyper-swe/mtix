@@ -4,6 +4,7 @@
  */
 
 import { useMemo } from "react";
+import { progressPercent } from "../utils/progressPercent";
 
 export interface ProgressRingProps {
   /** Progress value 0-1. */
@@ -30,10 +31,8 @@ export function ProgressRing({
   strokeWidth = 2.5,
   className = "",
 }: ProgressRingProps) {
-  const percent = useMemo(
-    () => Math.max(0, Math.min(1, progress)) * 100,
-    [progress],
-  );
+  // Floored like every web percent (MTIX-296); the arc and the aria value agree.
+  const percent = useMemo(() => progressPercent(progress), [progress]);
 
   const radius = (size - strokeWidth) / 2;
   const circumference = 2 * Math.PI * radius;
@@ -47,10 +46,10 @@ export function ProgressRing({
       viewBox={`0 0 ${size} ${size}`}
       className={className}
       role="progressbar"
-      aria-valuenow={Math.round(percent)}
+      aria-valuenow={percent}
       aria-valuemin={0}
       aria-valuemax={100}
-      aria-label={`${Math.round(percent)}% complete`}
+      aria-label={`${percent}% complete`}
     >
       {/* Background circle */}
       <circle

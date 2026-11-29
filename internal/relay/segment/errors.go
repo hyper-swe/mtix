@@ -54,7 +54,9 @@ const (
 
 	// CodeSegmentCorrupt marks bytes that fail validation where they
 	// cannot be explained by an append in flight (FR-21 §5.4).
-	// Recovery is the writer republishing or the reader re-bootstrapping.
+	// Only restoring the original file recovers it (MTIX-265.1): republish,
+	// reset-peer and a clone append after or around the damaged file and the
+	// reader stops at it again.
 	CodeSegmentCorrupt = "RELAY_SEGMENT_CORRUPT"
 
 	// CodeGap marks a break in (pub_epoch, rs) contiguity: a missing

@@ -158,7 +158,7 @@ If `mtix sync doctor` fails its `quarantined events` check, `mtix sync pull` has
 
 If a command prints `WARN: ... over the 65536-byte sync limit`, or `mtix sync doctor` fails its `held push events` check, `mtix sync push` holds events the hub would refuse (and every change of the subtree of a task whose creation is held, and every dependency link or unlink made while a task creation is held) and pushes the rest. Follow the fix doctor names for each held event: shorten or split a field edit and save it again; for a held task creation, stop editing that task and tell the operator; a dependent resolves with the held creation it depends on, and a held link pushes once no creation made before it is held; a clock hold needs this machine's clock checked. **Never** delete quarantine rows or use `mtix sync reconcile --discard-local` (it deletes local tasks and unpushed changes, needs `mtix sync push` and `pending` 0 first, and asks for the ticket count at an interactive terminal) to clear held events.
 
-If `mtix sync status` shows a `pending` count that does not go down across pushes, or `mtix sync doctor` fails its `queue draining` check, run `mtix sync push`: it acknowledges the events an earlier push already delivered (a lost confirmation, a crash before the local mark), counts them as `already on the hub` next to `inserted` in its output, and pushes the rest; `pending` then reaches 0 apart from held push events. **Never** mark events pushed by hand or discard them to make the queue drain.
+If `mtix sync status` shows a `pending` count that does not go down across pushes, or `mtix sync doctor` fails its `queue draining` check, run `mtix sync push`: it acknowledges the events an earlier push already delivered (a lost confirmation, a crash before the local mark), counts them as `already on the hub` next to `inserted` in its output, and pushes the rest; `pending` then reaches 0 apart from held push events. After a lost confirmation a push's `conflicts` count can read 0; `mtix sync conflicts list` shows the conflicts. **Never** mark events pushed by hand or discard them to make the queue drain.
 
 `mtix sync clone` refuses, naming the event and writing nothing, while the hub holds an event that fails these checks: on the fresh store, recover with `mtix sync pull` alone (it quarantines the event), never any other way. **Never** run `mtix sync reconcile --discard-local` on your own: it deletes local tasks and unpushed changes and needs the ticket count typed at an interactive terminal (no flag supplies it), so it cannot run unattended; ask the user to run it, and only after `mtix sync push` and a `mtix sync status` showing pending 0.
 
@@ -295,6 +295,15 @@ Identity-less restores at an unseen path may under-count history, never
 over-count. An identity-less database at a previously used path is treated as
 that path's board and can charge its own history. Existing recipient credits
 and debt remain. Doctor never creates that identity.
+If `glue.store-identity` reports a recreated store, ask the operator to verify
+the replacement. Doctor prints `mtix dispatcher unlist --yes <absolute-checkout-path>`
+with the physical path for the operator to run on the host. After unlisting,
+run `mtix agent register <agent-id>` in the checkout to list the replacement.
+Unlist records an unlist audit entry that earlier builds do not read, so after an
+unlist the host registry is not readable by an older mtix (forward-only: do not
+roll back the binary after using it). A repeat unlist of the same path reports
+not found and is safe to ignore.
+
 Plain `mtix doctor` preserves operator-local files, including stale attach shims
 and records. Use `--fix` for registered shim and glue repairs;
 other commands retain automatic attach refresh.

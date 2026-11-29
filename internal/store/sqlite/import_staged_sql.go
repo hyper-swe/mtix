@@ -72,6 +72,12 @@ const (
 	// Whether the store holds an inbox event (primary key).
 	liveInboxEventSQL = `SELECT 1 FROM sync_events WHERE event_id = ?`
 
+	// Whether the store holds the acknowledgment row importInboxEvent writes for an
+	// acknowledged inbox event: the agent_inbox_ack primary key (agent_id,
+	// event_seq), event_seq being the rowid of the event (primary key lookup).
+	liveInboxAckSQL = `SELECT 1 FROM agent_inbox_ack
+		WHERE agent_id = ? AND event_seq = (SELECT rowid FROM sync_events WHERE event_id = ?)`
+
 	// Whether the store holds a history entry with this event key (the partial
 	// unique index idx_task_history_event, which needs event_id IS NOT NULL).
 	liveHistoryEventSQL = `SELECT 1 FROM task_history WHERE task_uid = ? AND event_id = ? AND field = ? AND event_id IS NOT NULL`

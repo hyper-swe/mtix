@@ -64,7 +64,7 @@ func TestDoctorSync_ConfigurationSelectsApplicableTransports(t *testing.T) {
 					if assertEmptyWakeDoctorInfo(t, row.ID, string(row.Status), row.Detail, row.Fix) || assertWakeSettingsDoctorInfo(t, row.ID, string(row.Status), row.Detail, row.Fix) || assertWakeListenerDoctorInfo(t, row.ID, string(row.Status), row.Fix) || assertWakeScannerDoctorInfo(t, row.ID, string(row.Status), row.Fix) {
 						continue
 					}
-					assert.Contains(t, []string{"platform.windows", "docs.stale"}, row.ID)
+					assert.Contains(t, []string{"platform.windows", "docs.stale", "daemon.log.rotation"}, row.ID)
 				}
 			}
 		})

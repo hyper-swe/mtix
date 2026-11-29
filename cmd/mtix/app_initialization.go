@@ -13,19 +13,23 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func initializeAppLogger(logLevel string) {
-	level := slog.LevelInfo
+// parseLogLevel maps the --log-level value to a slog level; anything other
+// than debug, warn or error is info.
+func parseLogLevel(logLevel string) slog.Level {
 	switch logLevel {
 	case "debug":
-		level = slog.LevelDebug
+		return slog.LevelDebug
 	case "warn":
-		level = slog.LevelWarn
+		return slog.LevelWarn
 	case "error":
-		level = slog.LevelError
+		return slog.LevelError
 	}
+	return slog.LevelInfo
+}
 
+func initializeAppLogger(logLevel string) {
 	app.logger = slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{
-		Level: level,
+		Level: parseLogLevel(logLevel),
 	}))
 }
 

@@ -13,11 +13,14 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/hyper-swe/mtix/internal/testutil"
 )
 
 func boardScript(t *testing.T, body string) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "owned-command")
+	// A private 0700 directory keeps the executable trust check satisfied under umask 0002 (MTIX-254.1).
+	path := filepath.Join(testutil.PrivateTempDir(t), "owned-command")
 	boardWrite(t, path, []byte("#!/bin/sh\n"+body+"\n"))
 	require.NoError(t, os.Chmod(path, 0700))
 	return path
@@ -40,7 +43,7 @@ func TestMergeBaseBoard_HostileRepoConfig_ExecutesNothing(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "canary")
 	script := boardScript(t, "printf observed > '"+marker+"'")
 	boardPositiveControl(t, script, marker)
-	hooks := t.TempDir()
+	hooks := testutil.PrivateTempDir(t)
 	for _, name := range []string{"pre-commit", "post-checkout", "post-merge"} {
 		boardWrite(t, filepath.Join(hooks, name), []byte("#!/bin/sh\nprintf observed > '"+marker+"'\n"))
 		require.NoError(t, os.Chmod(filepath.Join(hooks, name), 0700))

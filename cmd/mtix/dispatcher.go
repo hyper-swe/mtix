@@ -38,7 +38,7 @@ func newDispatcherCmd() *cobra.Command {
 	run.Flags().BoolVar(&experimental, "experimental", false, "Explicitly opt in to the unfinished host dispatcher integration")
 	run.Flags().IntVar(&interval, "interval", 5, "Local scanner interval in seconds; hub contact follows sync.hub_contact")
 	run.Flags().StringVar(&supervisor, "supervisor", "foreground", "Process supervision: foreground, launchd, systemd or task-scheduler")
-	cmd.AddCommand(run)
+	cmd.AddCommand(run, newDispatcherUnlistCmd())
 	for _, verb := range []string{"install", "start", "stop", "status", "uninstall"} {
 		cmd.AddCommand(newHostServiceCmd(verb))
 	}

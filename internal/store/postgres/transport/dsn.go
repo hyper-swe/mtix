@@ -25,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/hyper-swe/mtix/internal/model"
+	"github.com/hyper-swe/mtix/internal/store"
 )
 
 // EnvDSN is the canonical environment variable for the hub DSN per
@@ -206,7 +207,11 @@ func ReadSecretsFile(mtixDir string) (string, os.FileMode, error) {
 func refuseDSNInTrackedConfig(mtixDir string) error {
 	for _, name := range trackedConfigCandidates {
 		p := filepath.Join(mtixDir, name)
-		body, err := os.ReadFile(p) //nolint:gosec // p is mtixDir + canonical filename
+		resolved, err := store.ResolveConfigPath(p)
+		if err != nil {
+			return fmt.Errorf("tracked config %s: %w", name, err)
+		}
+		body, err := os.ReadFile(resolved) //nolint:gosec // resolved from mtixDir + canonical filename, confined to the project
 		if err != nil {
 			continue
 		}

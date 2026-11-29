@@ -9,19 +9,22 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/hyper-swe/mtix/internal/store"
 )
 
 // writeFileAtomic writes data to a temp file beside path and renames it over
 // path, so a process re-reading the config (HistoryExport) never sees a
 // truncated file. It keeps the mode of the file it replaces (0644 for a new
-// one), writes through a symlink (the link target is replaced, the link is
-// kept), and syncs the file and its directory before and after the rename.
+// one), writes through a symlink that stays inside the config directory (the
+// link target is replaced, the link is kept) and refuses one that leaves it, and syncs the file and its directory before and after the rename.
 func writeFileAtomic(path string, data []byte) error {
-	if resolved, err := filepath.EvalSymlinks(path); err == nil {
-		path = resolved
+	path, err := store.ResolveConfigPath(path)
+	if err != nil {
+		return err
 	}
 	mode := os.FileMode(0o644)
-	if info, err := os.Stat(path); err == nil {
+	if info, statErr := os.Stat(path); statErr == nil {
 		mode = info.Mode().Perm()
 	}
 	dir := filepath.Dir(path)

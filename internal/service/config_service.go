@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/hyper-swe/mtix/internal/model"
+	"github.com/hyper-swe/mtix/internal/store"
 )
 
 // ConfigService manages workspace configuration (FR-11.1/11.2) and host wake
@@ -241,6 +242,10 @@ func (cs *ConfigService) SessionTimeout() time.Duration {
 // Called by `mtix init`.
 func (cs *ConfigService) InitConfig(rootDir, prefix string) error {
 	mtixDir := filepath.Join(rootDir, ".mtix")
+	// Validate the config location before any directory is created.
+	if _, err := store.ResolveConfigPath(filepath.Join(mtixDir, "config.yaml")); err != nil {
+		return fmt.Errorf("init config: %w", err)
+	}
 	dirs := []string{
 		mtixDir,
 		filepath.Join(mtixDir, "data"),
@@ -261,7 +266,11 @@ func (cs *ConfigService) InitConfig(rootDir, prefix string) error {
 // loadFromFile parses a simple YAML config file.
 // Uses a minimal parser since viper import is deferred to CLI layer.
 func (cs *ConfigService) loadFromFile(path string) error {
-	data, err := os.ReadFile(path)
+	path, err := store.ResolveConfigPath(path)
+	if err != nil {
+		return err
+	}
+	data, err := os.ReadFile(path) //nolint:gosec // path resolved and confined to the config directory
 	if err != nil {
 		return err
 	}

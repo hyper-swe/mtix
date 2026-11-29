@@ -30,6 +30,7 @@ func utcNow() time.Time { return time.Now().UTC() }
 // listener leases. Nothing here touches the board's database or tasks.json.
 type hubContactSource struct {
 	mtixDir             string
+	configDir           string // the board directory as given (absolute, unresolved); empty uses mtixDir
 	state               *oplocal.State
 	startTime           func(pid int) (string, error)
 	now                 func() time.Time
@@ -45,7 +46,11 @@ func newHubContactSource(mtixDir string) (*hubContactSource, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &hubContactSource{mtixDir: canonical, state: oplocal.New(env), startTime: procinfo.StartTime,
+	given, err := filepath.Abs(mtixDir)
+	if err != nil {
+		return nil, fmt.Errorf("hub contact: resolve board path %q: %w", mtixDir, err)
+	}
+	return &hubContactSource{mtixDir: canonical, configDir: given, state: oplocal.New(env), startTime: procinfo.StartTime,
 		now: utcNow, grandfatherInterval: service.GrandfatherInterval}, nil
 }
 
@@ -64,7 +69,14 @@ func canonicalBoardDir(mtixDir string) (string, error) {
 	return resolved, nil
 }
 
-func (s *hubContactSource) configPath() string { return filepath.Join(s.mtixDir, "config.yaml") }
+// configPath is built from the board directory as given, not the canonical
+// one, so the config path check can see a redirected board directory.
+func (s *hubContactSource) configPath() string {
+	if s.configDir != "" {
+		return filepath.Join(s.configDir, "config.yaml")
+	}
+	return filepath.Join(s.mtixDir, "config.yaml")
+}
 
 func (s *hubContactSource) key() string { return oplocal.BoardKey(s.mtixDir) }
 

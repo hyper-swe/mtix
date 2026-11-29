@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/hyper-swe/mtix/internal/attach"
+	"github.com/hyper-swe/mtix/internal/model"
 	"github.com/hyper-swe/mtix/internal/oplocal"
 	"github.com/hyper-swe/mtix/internal/service"
 	"github.com/hyper-swe/mtix/internal/sync/pushlock"
@@ -358,4 +359,24 @@ func TestHubContactDoctor_UnreadableInputs_FailsWithFix(t *testing.T) {
 	require.False(t, rows[0].Pass, "the daemon makes no hub contact on unreadable inputs, so the row must not pass")
 	require.Contains(t, rows[0].Detail, "inputs unreadable")
 	require.NotEmpty(t, rows[0].Fix)
+}
+
+func TestHubContactSource_RedirectedBoardDir_RefusedNothingLoadedFromOtherDir(t *testing.T) {
+	_ = identityOperatorState(t)
+	tmp, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	proj := filepath.Join(tmp, "proj")
+	other := filepath.Join(tmp, "other")
+	require.NoError(t, os.MkdirAll(proj, 0o755))
+	require.NoError(t, os.MkdirAll(other, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(other, "config.yaml"),
+		[]byte("sync:\n  hub_contact: \"manual\"\n  listen: \"off\"\n"), 0o600))
+	require.NoError(t, os.Symlink(other, filepath.Join(proj, ".mtix")))
+
+	src, err := newHubContactSource(filepath.Join(proj, ".mtix"))
+	require.NoError(t, err)
+	_, err = src.snapshot()
+
+	require.ErrorIs(t, err, service.ErrContactInputs)
+	require.ErrorIs(t, err, model.ErrInvalidInput)
 }

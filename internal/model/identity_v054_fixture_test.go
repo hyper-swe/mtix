@@ -53,5 +53,5 @@ func TestValidateSyncNodeID_V054ProvisionalChild_Accepted(t *testing.T) {
 // TestValidateSyncNodeID_ProvisionalRoot_Rejected: roots stay numeric, so a
 // relay peer can never mint one (ADR-003 §4).
 func TestValidateSyncNodeID_ProvisionalRoot_Rejected(t *testing.T) {
-	require.Error(t, model.ValidateSyncNodeID("PROJ-u0192f2e07a3b"))
+	require.Error(t, model.ValidateSyncNodeID("PROJ-u7c3e9a41b0d2"))
 }

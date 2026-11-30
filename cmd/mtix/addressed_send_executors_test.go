@@ -185,7 +185,9 @@ func relayFileCount(t *testing.T, dir string) int {
 func TestAddressedSend_RelayBoard_PublishesPendingEvents(t *testing.T) {
 	t.Setenv(transport.EnvDSN, "")
 	dir := initCommandRelay(t, false)
-	_ = seedOneNode(t) // a pending event the pass must frame onto the medium
+	// A pending event the pass must frame onto the medium. The root is created
+	// as a hybrid peer: a relay-only peer refuses roots (ADR-003 Addendum C).
+	require.NoError(t, runCreateAsHybridPeer(t, "Pending relay event"))
 	before := relayFileCount(t, dir)
 	require.NoError(t, runAddressedSendPush(context.Background(), &bytes.Buffer{}, testRun(transport.Options{})))
 	assert.Greater(t, relayFileCount(t, dir), before, "the send published nothing to the relay")

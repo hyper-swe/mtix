@@ -33,12 +33,14 @@ const RelayCloneOnSyncedListQuarantine = "mtix sync quarantine list --json"
 // so a new project would lack it until the row is settled. Settling is a choice,
 // not a repair: a recreate makes a NEW task that every peer receives, including
 // the author, who then holds two copies; an accept keeps the record only in the
-// old project's store.
+// old project's store. A skipped ROOT cannot be recreated on a peer with a relay
+// and no hub (roots need a hub), so that peer accepts it and the root is created
+// again on a hub-connected peer; with no hub anywhere a root cannot be created.
 const RelayCloneOnSyncedStop = "STOP, do not continue: keep the old project, do not run `mtix sync relay retire-peer`, " +
 	"and settle every open relay record first: read each with `mtix sync quarantine list --json`, then choose per record. " +
 	"`mtix sync quarantine resolve --handle <handle> --accept --reason <why>` keeps it unapplied (use it when the author peer still holds the task), " +
 	"and the record then stays stored only in the old project, so keep that project. " +
-	"`mtix sync quarantine resolve --handle <handle> --recreate --reason <why>` (a skipped task creation only) adds a NEW task here that syncs to every peer, " +
+	"`mtix sync quarantine resolve --handle <handle> --recreate --reason <why>` (a skipped task creation only, and refused for a skipped root on a peer with a relay and no hub: there accept it, then create the root again on a hub-connected peer, because with no hub on any peer a root cannot be created at all) adds a NEW task here that syncs to every peer, " +
 	"including the author, who then holds both copies: on the author peer close one with `mtix cancel <id> --reason \"duplicate of <other-id>\"`. " +
 	"When none is open, start this recovery again from step 1"
 

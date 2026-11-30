@@ -105,6 +105,10 @@ func appendRelayChecks(ctx context.Context, report DoctorReport) DoctorReport {
 		return appendCheck(report, "relay record", false, relayDoctorHint(metaErr))
 	}
 	report = appendCheck(report, "relay record", true, relayRecordDetail(doc))
+	// A relay-attached store runs in provisional mode (FR-21 §7, ADR-003
+	// Addendum C): the row is local-only and says what an operator must know.
+	report = appendCheck(report, "relay provisional mode", true,
+		relayModeRowDetail(relayTransportProbe{}.HubConfigured()))
 
 	for _, c := range []struct {
 		name  string

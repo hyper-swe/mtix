@@ -196,8 +196,14 @@ type importFlags struct {
 
 // newImportCmd creates the mtix import command per FR-6.3 and FR-7.8.
 // Imports run through offline/export-import reconciliation (ADR-003 §6):
-// incoming provisional nodes are renumbered to clean local numbers and every
-// incoming uid is validated at the import boundary (audit F-3).
+// incoming provisional nodes are renumbered to clean local numbers, except on a
+// relay-attached store, which keeps them, and every incoming uid is validated
+// at the import boundary (audit F-3). A relay-attached store or a relay clone
+// keeps provisional ids; an incoming id that a different local task already
+// holds is refused as a uid conflict with nothing imported, so do not retry,
+// keep the store and escalate, because the id is uid-tailed and a holder
+// usually means a corrupt or crafted file or an earlier import with
+// --force-rename.
 func newImportCmd() *cobra.Command {
 	var f importFlags
 
@@ -217,7 +223,9 @@ func newImportCmd() *cobra.Command {
 		"Recovery only (MTIX-26.5): replace the file's checksum with one computed over its current content, accepting hand-reconstructed exports")
 	cmd.Flags().BoolVar(&f.confirm, "confirm", false,
 		"Confirm renumbering in a non-empty live store (ADR-003 \u00a76): incoming provisional nodes, and local tasks "+
-			"whose id the file gives to a different task; without it such an import is reported but not applied")
+			"whose id the file gives to a different task; without it such an import is reported but not applied. "+
+			"A relay-attached store or a relay clone keeps provisional ids; an incoming id that a different local task already holds is refused as a uid conflict "+
+			"with nothing imported, so do not retry, keep the store and escalate, because the id is uid-tailed and a holder usually means a corrupt or crafted file or an earlier import with --force-rename.")
 	cmd.Flags().BoolVar(&f.forceRename, "force-rename", false,
 		"On an incoming uid that collides with a different local node, re-stamp the import node with a fresh local uid instead of rejecting (ADR-003 §6)")
 	cmd.Flags().StringVar(&f.prefer, "prefer", "",
@@ -233,6 +241,12 @@ func newImportCmd() *cobra.Command {
 	return cmd
 }
 
+// runImport reads the export file and reconciles it into the open store
+// (ADR-003 §6, MTIX-289.1.6). A relay-attached store or a relay clone keeps
+// provisional ids; an incoming id that a different local task already holds is
+// refused as a uid conflict with nothing imported, so do not retry, keep the
+// store and escalate, because the id is uid-tailed and a holder usually means
+// a corrupt or crafted file or an earlier import with --force-rename.
 func runImport(filePath string, f importFlags) error {
 	if app.store == nil {
 		return nothingWritten(fmt.Errorf("not in an mtix project"))

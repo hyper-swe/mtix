@@ -57,10 +57,16 @@ type SettlementService struct {
 	logger    *slog.Logger
 
 	// transports, when set, lets the drain stand down while a relay is attached.
+	// Production does not set it (nothing builds a SettlementService yet); the
+	// store-level relayTouched check in PendingSettlements and SettleNode is the
+	// production guard (MTIX-289.1.5).
 	transports TransportProbe
 }
 
-// SetTransports attaches the transport probe (FR-21 §7); wired once at setup.
+// SetTransports attaches the transport probe (FR-21 §7). No production code
+// calls it today: when settlement is wired, the same change must call it where
+// the service is built. Until then the store-level relayTouched check in
+// PendingSettlements and SettleNode is the production guard.
 func (svc *SettlementService) SetTransports(p TransportProbe) {
 	svc.transports = p
 }
@@ -117,6 +123,8 @@ func (svc *SettlementService) SettlePending(ctx context.Context) (settled, remai
 		return 0, 0, nil
 	}
 	// A store with a relay attached never settles (ADR-003 Addendum C rule 1).
+	// This stand-down runs only where SetTransports was called (tests today);
+	// the store-level relayTouched check below this call is the production guard.
 	if svc.transports != nil && svc.transports.RelayAttached() {
 		return 0, 0, nil
 	}

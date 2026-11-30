@@ -252,6 +252,7 @@ func (p *Publisher) publish(ctx context.Context) (int, error) {
 		NextRS:          pos.NextRS,
 		MaxSegmentBytes: p.cfg.MaxSegmentBytes,
 		AdoptAhead:      adopted.verifier(ctx, p.cfg.Journal, pos.Seq),
+		BatchLimit:      p.cfg.BatchLimit,
 	})
 	if err != nil {
 		return 0, fmt.Errorf("open relay segment writer: %w", err)

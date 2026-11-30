@@ -32,6 +32,15 @@ const diagnosticRetired = "2123456789abcdef-retired"
 func initDiagnosticRelay(t *testing.T, authenticated bool) (string, *metadata.Relay) {
 	t.Helper()
 	initTestApp(t)
+	return attachDiagnosticRelay(t, authenticated)
+}
+
+// attachDiagnosticRelay attaches a relay to the app initTestApp built. A
+// test that needs a root task calls initTestApp, creates the root, and
+// then attaches: a relay-only store refuses a root create (MTIX-289.1.1,
+// "root tasks need a hub").
+func attachDiagnosticRelay(t *testing.T, authenticated bool) (string, *metadata.Relay) {
+	t.Helper()
 	// Relay commands resolve the root once (MTIX-321), so the fixture
 	// names the resolved root: t.TempDir() is under a symlink on macOS.
 	dir, err := filepath.EvalSymlinks(t.TempDir())

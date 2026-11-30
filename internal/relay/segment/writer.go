@@ -63,6 +63,13 @@ type WriterConfig struct {
 	// nil only when they are what the caller would have published next.
 	// Nil, or a non-nil error, keeps the §5.2 refusal.
 	AdoptAhead func(ahead []Record) error
+
+	// BatchLimit is the publisher's configured publish batch limit. It
+	// bounds the AdoptAhead gap: a gap above min(MaxAheadRecords,
+	// BatchLimit) is refused unread (FR-21 §6.2a item 1). Zero or below
+	// fails closed to a bound of 1; the publisher always passes its
+	// validated limit.
+	BatchLimit int
 }
 
 // Writer appends framed records to a peer's own segment directory,

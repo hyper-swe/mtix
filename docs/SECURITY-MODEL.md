@@ -331,27 +331,26 @@ Before going live with sync mode, verify each of these:
   - SELECT on `node_renumber_remaps`, only for a role that runs `mtix sync migrate` on a hub without a valid node-number registry index;
   - INSERT on `node_renumber_remaps`, only for a role that runs `mtix sync migrate --yes` on a hub without a valid node-number registry index.
 
-As statements, run by the table owner (replace `public` if the hub lives in another schema, and `mtix_writer` with the syncing role). This is the same SQL the sync skill gives, and a test compares the two:
+  As statements, run by the table owner (replace `public` if the hub lives in another schema, and `mtix_writer` with the syncing role). This is the same SQL the sync skill gives, and a test compares the two:
 
-```sql
-GRANT USAGE ON SCHEMA public TO mtix_writer;
-GRANT SELECT ON TABLE sync_events, sync_hub_state, sync_node_collisions, sync_project_clients TO mtix_writer;
-GRANT INSERT ON TABLE sync_events, sync_conflicts, sync_project_clients TO mtix_writer;
-GRANT UPDATE ON TABLE sync_project_clients TO mtix_writer;
-GRANT USAGE ON SEQUENCE sync_conflicts_conflict_id_seq TO mtix_writer;
-GRANT EXECUTE ON FUNCTION record_restore_collision TO mtix_writer;
-```
+  ```sql
+  GRANT USAGE ON SCHEMA public TO mtix_writer;
+  GRANT SELECT ON TABLE sync_events, sync_hub_state, sync_node_collisions, sync_project_clients TO mtix_writer;
+  GRANT INSERT ON TABLE sync_events, sync_conflicts, sync_project_clients TO mtix_writer;
+  GRANT UPDATE ON TABLE sync_project_clients TO mtix_writer;
+  GRANT USAGE ON SEQUENCE sync_conflicts_conflict_id_seq TO mtix_writer;
+  GRANT EXECUTE ON FUNCTION record_restore_collision TO mtix_writer;
+  ```
 
-A pull also records this client on the hub. Right after `mtix sync pull` (and each daemon pull) connects, and before it reads any events, it writes one row to `sync_project_clients`: the board's sync project prefix (set by `mtix sync init`), this machine's hash and the CLI version. That one statement uses the connection the pull already opened, so it adds no connection and no timer and wakes a hub only when a pull was going to contact it anyway. It is what lets the version gate and any stale-client report see a client that only pulls. A role that only pulls therefore needs the same INSERT and UPDATE on `sync_project_clients` as a role that pushes. If the write fails, for instance for a role without those grants, the pull still completes with the same exit status, result and cursor, and prints one `WARN: pull client registration skipped` line that names the grant; the client then stays invisible to the version gate. To verify, after a pull the owner finds the client in `SELECT project_prefix, cli_version, last_seen_at FROM sync_project_clients ORDER BY last_seen_at DESC;`, or checks the role with `SELECT has_table_privilege('ROLE', 'sync_project_clients', 'INSERT') AND has_table_privilege('ROLE', 'sync_project_clients', 'UPDATE');`, which must return true (replace `ROLE` with the pulling role's name).
+  A pull also records this client on the hub. Right after `mtix sync pull` (and each daemon pull) connects, and before it reads any events, it writes one row to `sync_project_clients`: the board's sync project prefix (set by `mtix sync init`), this machine's hash and the CLI version. That one statement uses the connection the pull already opened, so it adds no connection and no timer and wakes a hub only when a pull was going to contact it anyway. It is what lets the version gate and any stale-client report see a client that only pulls. A role that only pulls therefore needs the same INSERT and UPDATE on `sync_project_clients` as a role that pushes. If the write fails, for instance for a role without those grants, the pull still completes with the same exit status, result and cursor, and prints one `WARN: pull client registration skipped` line that names the grant; the client then stays invisible to the version gate. To verify, after a pull the owner finds the client in `SELECT project_prefix, cli_version, last_seen_at FROM sync_project_clients ORDER BY last_seen_at DESC;`, or checks the role with `SELECT has_table_privilege('ROLE', 'sync_project_clients', 'INSERT') AND has_table_privilege('ROLE', 'sync_project_clients', 'UPDATE');`, which must return true (replace `ROLE` with the pulling role's name).
 
-Three more grants are for a role that also runs the command named in the comment; leave them out otherwise:
+  Three more grants are for a role that also runs the command named in the comment; leave them out otherwise:
 
-```sql
-GRANT UPDATE ON TABLE sync_node_collisions TO mtix_writer; -- only for a role that runs `mtix sync collisions resolve`
-GRANT SELECT ON TABLE node_renumber_remaps TO mtix_writer; -- only for a role that runs `mtix sync migrate` on a hub without a valid node-number registry index
-GRANT INSERT ON TABLE node_renumber_remaps TO mtix_writer; -- only for a role that runs `mtix sync migrate --yes` on a hub without a valid node-number registry index
-```
-
+  ```sql
+  GRANT UPDATE ON TABLE sync_node_collisions TO mtix_writer; -- only for a role that runs `mtix sync collisions resolve`
+  GRANT SELECT ON TABLE node_renumber_remaps TO mtix_writer; -- only for a role that runs `mtix sync migrate` on a hub without a valid node-number registry index
+  GRANT INSERT ON TABLE node_renumber_remaps TO mtix_writer; -- only for a role that runs `mtix sync migrate --yes` on a hub without a valid node-number registry index
+  ```
 
   On a hub without a valid node-number registry index, `mtix sync migrate --yes` also builds that index when the version gate is open, that is, when the project has at least one active client and every active client runs a remap-aware mtix version. It first records the duplicate creates of every project on the hub, and the index leaves those creates out, so they stay in the event log unchanged and the build succeeds. It drops an index that is not valid or not ready and builds it again. While the gate is closed, it leaves the index for a later run. A hub with more duplicate creates than the index can leave out is refused before the build, with the count and the limit. Only the table owner can build the index. `mtix sync doctor` fails its `schema current` check while the registry index is not valid or not ready, and `mtix sync init` warns about such an index; both print the fix: as the table owner, run `mtix sync migrate --yes` while the version gate is open. A syncing role set up with the least-privilege list holds no UPDATE on `sync_hub_state`, so it cannot run `mtix sync mark-restored`, which runs as the table owner. A syncing role records restore collisions only through the hub function `record_restore_collision`, which runs as the table owner and records a collision only when the hub's own data shows an earlier-epoch create holding the number, so the role needs EXECUTE on that function and no INSERT on `sync_node_collisions`. When `mtix sync init` adds this function to an existing hub, the table owner then grants EXECUTE on it to each syncing role (`GRANT EXECUTE ON FUNCTION record_restore_collision TO <role>;`) and revokes the privileges the list no longer names (`REVOKE INSERT ON sync_node_collisions FROM <role>;` and `REVOKE USAGE ON SEQUENCE sync_node_collisions_collision_id_seq FROM <role>;`). Upgrade every syncing client first, then run the REVOKE statements; if the REVOKE comes first, an older client's push that meets a restore collision fails until that client upgrades. `mtix sync doctor`, run with a syncing role's DSN, reports in its `schema current` check a hub without the function, a role that cannot execute it, a role that holds or can reach INSERT on `sync_node_collisions` or USAGE on its sequence, and create events stamped with a restore epoch below 0 or above the hub's current epoch, with the exact fix. A restored hub has no privileges from the dump: grant each syncing role the list again, EXECUTE included, then run `mtix sync doctor` with a syncing role's DSN.
 - [ ] The append-only triggers are in place (test: `mtix sync doctor` passes its `hub-triggers` check; as the table owner, `UPDATE sync_conflicts SET ...` on an existing row raises an exception).

@@ -70,3 +70,53 @@ func TestOpen_MissingRelayRoot_RefusesWithoutCreatingIt(t *testing.T) {
 	_, statErr := os.Lstat(cfg.RelayDir)
 	assert.True(t, os.IsNotExist(statErr), "Open must not create the relay root")
 }
+
+// TestOpen_SymlinkedRelayRoot_ResolvesOnceAndWorksUnderRealPath is
+// MTIX-321: the relay root itself may be a symlink. Open resolves it once;
+// the stack publishes and ingests under the real path even if the link is
+// retargeted afterwards, and RELAY_SYMLINK still applies below the root.
+func TestOpen_SymlinkedRelayRoot_ResolvesOnceAndWorksUnderRealPath(t *testing.T) {
+	r := newRelay(t, false)
+	r.journal(t, 1)
+	realDir, err := filepath.EvalSymlinks(r.relayDir)
+	require.NoError(t, err)
+	link := filepath.Join(t.TempDir(), "relay-link")
+	require.NoError(t, os.Symlink(r.relayDir, link))
+	cfg := r.config()
+	cfg.RelayDir = link
+
+	stack, err := tick.Open(cfg)
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(realDir, tick.PeersDirName), stack.PeersDir)
+
+	elsewhere := t.TempDir()
+	require.NoError(t, os.Remove(link))
+	require.NoError(t, os.Symlink(elsewhere, link))
+	res, err := stack.Pass(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.Published)
+	_, err = os.Stat(filepath.Join(realDir, tick.PeersDirName, peerA, tick.SegmentsDirName, segment.FileName(1)))
+	require.NoError(t, err, "the segment lands under the resolved real root")
+	entries, err := os.ReadDir(elsewhere)
+	require.NoError(t, err)
+	assert.Empty(t, entries, "a link retargeted after Open must not receive writes")
+}
+
+// TestOpen_SymlinkBelowSymlinkedRoot_StillRefused keeps MTIX-305 for
+// peers/ under a root that is itself a link.
+func TestOpen_SymlinkBelowSymlinkedRoot_StillRefused(t *testing.T) {
+	r := newRelay(t, false)
+	link := filepath.Join(t.TempDir(), "relay-link")
+	require.NoError(t, os.Symlink(r.relayDir, link))
+	outside := t.TempDir()
+	require.NoError(t, os.Symlink(outside, filepath.Join(r.relayDir, tick.PeersDirName)))
+	cfg := r.config()
+	cfg.RelayDir = link
+
+	stack, err := tick.Open(cfg)
+	assert.ErrorIs(t, err, segment.ErrSymlink)
+	assert.Nil(t, stack)
+	entries, err := os.ReadDir(outside)
+	require.NoError(t, err)
+	assert.Empty(t, entries)
+}

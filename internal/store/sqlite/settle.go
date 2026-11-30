@@ -106,6 +106,29 @@ var ErrHubUnreachable = errors.New("hub unreachable: node remains provisional")
 // unsettled ancestor (ADR-003 §5), so the ancestor must settle first.
 var ErrAncestorUnsettled = errors.New("ancestor not yet settled")
 
+// ErrRelayCarried is returned by SettleNode when the store has relay history,
+// so a provisional node may have been published to or ingested from the file
+// relay. A relay-carried task is never settled or renumbered (ADR-003
+// Addendum C, FR-21 §7): relay peers already hold it at its provisional path.
+var ErrRelayCarried = errors.New("relay-carried node is never settled")
+
+// relayTouched reports whether this store has ever published to or ingested
+// from the file relay: the push cursor moved past zero, or any per-peer ingest
+// cursor exists. It is the fail-closed test for "may be relay-carried"; both
+// tables are local-only and never synced (FR-21 §5.7, §6.3). Reads only.
+func (s *Store) relayTouched(ctx context.Context) (bool, error) {
+	// Counts relay publish progress (push cursor above zero) and ingest
+	// positions; either means a provisional node may already be on the relay.
+	var n int
+	err := s.readDB.QueryRowContext(ctx, `
+		SELECT COALESCE((SELECT cursor FROM relay_push_cursor WHERE id = 1), 0) > 0
+		    OR (SELECT COUNT(*) FROM relay_ingest_cursor) > 0`).Scan(&n)
+	if err != nil {
+		return false, fmt.Errorf("read relay history: %w", err)
+	}
+	return n > 0, nil
+}
+
 // ClaimNextSeq atomically claims and returns the next free sibling sequence
 // number under parentID within project (ADR-003 §4 eager local claim). It is the
 // same atomic, collision-free counter used for normal id generation (FR-2.7), so
@@ -243,6 +266,15 @@ func (s *Store) SettleNode(ctx context.Context, settler Settler, uid string) (st
 		return target.id, nil
 	}
 
+	// A relay-carried provisional is never settled (ADR-003 Addendum C).
+	touched, err := s.relayTouched(ctx)
+	if err != nil {
+		return "", err
+	}
+	if touched {
+		return "", fmt.Errorf("settle %s: %w", target.id, ErrRelayCarried)
+	}
+
 	// A clean child requires a settled parent (ADR-003 §5).
 	if model.IsProvisional(target.parentID) {
 		return "", fmt.Errorf("settle %s under %s: %w",
@@ -366,6 +398,15 @@ func (s *Store) loadRenumberTarget(ctx context.Context, uid string) (settleTarge
 // (ADR-003 §4 next-sync retry). The shallow-first order means a provisional
 // parent settles before its provisional children, which then become ready.
 func (s *Store) PendingSettlements(ctx context.Context) ([]string, error) {
+	// A store with relay history settles nothing: its provisional nodes may be
+	// relay-carried, and a relay-carried task is never settled (ADR-003 Addendum C).
+	touched, err := s.relayTouched(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if touched {
+		return nil, nil
+	}
 	rows, err := s.readDB.QueryContext(ctx,
 		`SELECT uid, id, parent_id FROM nodes
 		 WHERE deleted_at IS NULL AND uid IS NOT NULL AND uid <> ''

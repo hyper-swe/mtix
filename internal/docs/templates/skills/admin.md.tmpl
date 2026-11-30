@@ -281,10 +281,12 @@ Doctor shows these rows only when they apply:
   process clears on its own; a lone `mtix.db-wal` or `mtix.db-shm` file left
   behind by a crash goes away after any normal mtix command (for example `mtix
   doctor`), which replays it. (3) Both identities exist and differ (the store
-  was recreated or replaced, for example rebuilt from an export): no mtix
-  command re-lists a board under a new store identity, so put the original
-  store file (`.mtix/data/mtix.db`) back from a backup or from the previous
-  copy of the checkout. Reading the identity creates no file next to the store
+  was recreated or replaced, for example rebuilt from an export). If the
+  operator trusts the replacement, run `mtix dispatcher unlist --yes <absolute-checkout-path>`
+  from a host shell, using the physical checkout path printed by doctor. This
+  removes the old listing and any enrollment for that checkout. Then run
+  `mtix agent register <agent-id>` in the checkout to list the new store for
+  local scanning. Unlist records an unlist audit entry that earlier builds do not read, so after an unlist the host registry is not readable by an older mtix (forward-only: do not roll back the binary after using it). A repeat unlist of the same path reports not found and is safe to ignore. To keep the previous identity, restore the original store from backup. Reading the identity creates no file next to the store
   (no WAL or shm); it tries up to three times, 15 ms apart, before it declines,
   so a busy store is not declined by chance. Run `mtix doctor` again until the
   row is gone.
@@ -337,7 +339,9 @@ Doctor shows these rows only when they apply:
   a row whose fix starts with STOP prints no command (see below).
   The lock fix is `mtix doctor --fix`: it moves the lock aside, never removes
   it, only when it is not a regular file (nothing can hold it) and refuses a lock
-  that a live enrollment holds. A regular lock that cannot be probed cannot be
+  that a live enrollment holds.
+  The move is not atomic with its check, and this is accepted: a lock a live enrolment creates in a microsecond window is moved under the aside name (enroll.lock.unprobeable) and the fix puts it back by checking the lock path and then renaming, which is itself not atomic; if a third process took a fresh lock at the lock path first, the put-back is refused and the fix fails with an error naming the aside file, and a lock created between that check and the rename is replaced, so two holders can exist; after a refused put-back the held lock stays under the aside name for the rest of that enrolment, so later probes see the lock as free, other commands can write until the enrolment writes its marker, and a second enrolment can run at the same time, and doctor does not report the aside file afterwards; run the fix with no other mtix process in the worktree, and run one enrolment at a time.
+  A regular lock that cannot be probed cannot be
   proven unheld, so its row asks the project maintainer instead of printing a command; the prose
   also names the lock directory, because its owner or a link there fails the probe too.
   While the marker is torn or the lock cannot be probed, doctor prints its rows
@@ -503,6 +507,7 @@ Key configuration options:
 - `agent_stale_threshold` — heartbeat timeout for stale detection (default: 30m)
 - `session_timeout` — maximum session duration (default: 8h)
 - `data.soft_delete_retention` — how long to keep deleted data (default: 720h/30 days)
+- `daemon.log.max_size` — size at which the daemon's own log `.mtix/logs/daemon.log` rotates (default: `10MiB`; bytes, or a number with a `KiB`, `MiB` or `GiB` suffix, 64KiB to 1GiB). `daemon.log.keep` (default `5`, 1 to 100) is how many rotated files stay, so the log never exceeds max_size x (keep+1). Restart the daemon (`mtix daemon stop`, then `mtix daemon start`) to apply a change; `mtix doctor` row `daemon.log.rotation` warns, with the exact fix, when the log is over that bound or the last rotation failed
 - `sync.keep_roles` — comma-separated hub roles that `mtix sync harden` leaves with their access (default: none; see Hub Privileges). Setting it turns on strict mode for the doctor's `hub-privileges` check, which then fails whenever `mtix sync harden` would report a finding, or when the check cannot run
 - `history.export` — EXPERIMENTAL, default `false`. When `true`, `.mtix/tasks.json` is written in export format 2.1.0 with each task's change history; mtix 0.5.4 and earlier cannot read such a file (their import fails its checksum, and their automatic import loads nothing). Turn it on only when the user asks and every machine and daemon that touches the board runs this version or later; `mtix config set history.export true` is refused, with the fix, while a session registration or daemon heartbeat seen in the last 30 days lacks the task-history marker that every build from 0.6.0 writes, which means an older mtix (nothing is written; version strings are not judged). `mtix doctor` (text and `--json`) adds a `history.export.guard` row once the switch is on or an older build is detected: warn with the fix while the switch is off, fail while it is on, with the blockers and `min_version` in its `data` object; run doctor until it passes. The guard cannot see other machines, CI jobs or clones that read `.mtix/tasks.json` through git (mtix 0.5.4 records no registration and the file names no writer while the switch is off), so ask the user to confirm `mtix --version` on each of them before enabling. The switch lives in the tracked `.mtix/config.yaml`, so a clone that pulls `history: export: true` writes 2.1.0 without having run this guard: run `mtix doctor` in every clone after pulling the line; the `history.export.guard` row fails there when an older build is seen, and the fix is `mtix config set history.export false` until that machine is upgraded. A running process follows `mtix config set history.export` without a restart
 

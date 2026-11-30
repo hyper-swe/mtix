@@ -13,19 +13,23 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func initializeAppLogger(logLevel string) {
-	level := slog.LevelInfo
+// parseLogLevel maps the --log-level value to a slog level; anything other
+// than debug, warn or error is info.
+func parseLogLevel(logLevel string) slog.Level {
 	switch logLevel {
 	case "debug":
-		level = slog.LevelDebug
+		return slog.LevelDebug
 	case "warn":
-		level = slog.LevelWarn
+		return slog.LevelWarn
 	case "error":
-		level = slog.LevelError
+		return slog.LevelError
 	}
+	return slog.LevelInfo
+}
 
+func initializeAppLogger(logLevel string) {
 	app.logger = slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{
-		Level: level,
+		Level: parseLogLevel(logLevel),
 	}))
 }
 
@@ -50,6 +54,9 @@ func initializeProjectServices(cmd *cobra.Command, mtixDir string) {
 	clock := func() time.Time { return time.Now().UTC() }
 
 	app.nodeSvc = service.NewNodeService(app.store, broadcaster, app.configSvc, app.logger, clock)
+	// A relay-attached store mints provisional children and refuses relay-only
+	// roots (FR-21 §7, ADR-003 Addendum C rule 1).
+	app.nodeSvc.SetTransports(relayTransportProbe{})
 	app.ctxSvc = service.NewContextService(app.store, app.configSvc, app.logger)
 	app.promptSvc = service.NewPromptService(app.store, broadcaster, app.logger, clock)
 	app.agentSvc = service.NewAgentService(app.store, broadcaster, app.configSvc, app.logger, clock)

@@ -87,10 +87,18 @@ func appendRelayChecks(ctx context.Context, report DoctorReport) DoctorReport {
 		return appendCheck(report, "relay configured", true, "no relay configured (sync.relay.dir unset)")
 	}
 
+	resolvedDir, rootInfo, err := resolveDoctorRelayRoot(dir)
+	if err != nil {
+		return appendCheck(report, "relay reachable", false, relayDoctorHint(err))
+	}
+	dir = resolvedDir
 	ok, detail := checkRelayDirectory(dir)
 	report = appendCheck(report, "relay reachable", ok, detail)
 	if !ok {
 		return report
+	}
+	if rootInfo != "" {
+		report = appendCheck(report, "relay root", true, rootInfo)
 	}
 
 	doc, metaErr := metadata.Read(dir)
@@ -98,6 +106,10 @@ func appendRelayChecks(ctx context.Context, report DoctorReport) DoctorReport {
 		return appendCheck(report, "relay record", false, relayDoctorHint(metaErr))
 	}
 	report = appendCheck(report, "relay record", true, relayRecordDetail(doc))
+	// A relay-attached store runs in provisional mode (FR-21 §7, ADR-003
+	// Addendum C): the row is local-only and says what an operator must know.
+	report = appendCheck(report, "relay provisional mode", true,
+		relayModeRowDetail(relayTransportProbe{}.HubConfigured()))
 
 	for _, c := range []struct {
 		name  string
@@ -138,15 +150,27 @@ func relayModeWord(authenticated bool) string {
 	return "UNAUTHENTICATED"
 }
 
-// checkRelayDirectory verifies the medium is reachable and free of the
-// symlinks FR-21 §5.1 refuses.
-func checkRelayDirectory(dir string) (bool, string) {
-	info, err := os.Lstat(dir)
+// resolveDoctorRelayRoot resolves the configured root once (MTIX-321). A
+// root that is itself a symlink is allowed: the returned info names the
+// real path for an INFO row. It is empty for an ordinary directory. Only
+// symlinks below the root are RELAY_SYMLINK.
+func resolveDoctorRelayRoot(dir string) (resolvedDir, info string, err error) {
+	resolvedDir, err = segment.ResolveRoot(dir)
 	if err != nil {
-		return false, fmt.Sprintf("%s: %s\n    fix: mount the relay, or clear sync.relay.dir if this peer no longer uses it", dir, err)
+		return "", "", err
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return false, fmt.Sprintf("RELAY_SYMLINK: %s is a symlink\n    fix: point sync.relay.dir at the real directory", dir)
+	fi, statErr := os.Lstat(dir)
+	if statErr != nil || fi.Mode()&os.ModeSymlink == 0 {
+		return resolvedDir, "", nil
+	}
+	return resolvedDir, fmt.Sprintf("INFO: sync.relay.dir %s is a symlink; relay commands use the real path %s", dir, resolvedDir), nil
+}
+
+// checkRelayDirectory verifies the medium is reachable and free of the
+// symlinks FR-21 §5.1 refuses below the root.
+func checkRelayDirectory(dir string) (bool, string) {
+	if _, err := os.Stat(dir); err != nil { // the root is followed (MTIX-321)
+		return false, fmt.Sprintf("%s: %s\n    fix: mount the relay, or clear sync.relay.dir if this peer no longer uses it", dir, err)
 	}
 	if _, _, err := segment.ListPeers(filepath.Join(dir, tick.PeersDirName)); err != nil {
 		return false, relayDoctorHint(err)

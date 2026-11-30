@@ -92,7 +92,11 @@ func TestOpen_BuildsBothHalvesFromTheMedium(t *testing.T) {
 	require.NotNil(t, stack.Publisher)
 	require.NotNil(t, stack.Ingestor)
 	require.True(t, stack.Relay.Authenticated)
-	require.Equal(t, filepath.Join(r.relayDir, tick.PeersDirName), stack.PeersDir)
+	// Open resolves the root once (MTIX-321); t.TempDir() is under a
+	// symlink on macOS, so the expectation names the resolved root.
+	realDir, err := filepath.EvalSymlinks(r.relayDir)
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join(realDir, tick.PeersDirName), stack.PeersDir)
 
 	res, err := stack.Pass(context.Background())
 	require.NoError(t, err)

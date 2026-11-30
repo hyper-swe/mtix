@@ -74,7 +74,7 @@ func (svc *NodeService) DecomposeWithCreatorFallback(ctx context.Context, parent
 	}
 	if err := svc.store.CreateNodesAllocated(ctx, nodes, store.CreateNodeOptions{
 		ClaimParentAssignee: svc.canInheritClaim(creator),
-		Provisional:         svc.settlement.Enabled() && !svc.settlement.Reachable(),
+		Provisional:         svc.provisionalUnder(parentID),
 	}); err != nil {
 		return nil, fmt.Errorf("create children under %s: %w", parentID, err)
 	}

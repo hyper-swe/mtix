@@ -170,7 +170,11 @@ func ExportSnapshot(ctx context.Context, req ExportRequest) (ExportResult, error
 			ErrSnapshotTooLarge, len(body), maxBytes)
 	}
 
-	dir, err := segment.EnsureDir(req.RelayDir, DirName)
+	root, err := segment.ResolveRoot(req.RelayDir)
+	if err != nil {
+		return ExportResult{}, fmt.Errorf("export snapshot: %w", err)
+	}
+	dir, err := segment.EnsureDir(root, DirName)
 	if err != nil {
 		return ExportResult{}, fmt.Errorf("export snapshot: %w", err)
 	}
@@ -253,7 +257,12 @@ func ImportSnapshot(ctx context.Context, req ImportRequest) (ImportResult, error
 	if err != nil {
 		return ImportResult{}, err
 	}
-	report, _, err := req.Store.ImportReconcile(ctx, snap.Export, req.Options)
+	// A relay snapshot carries relay-minted provisional ids: a task the relay
+	// carries keeps its id on every peer, so the joiner never renumbers one
+	// (ADR-003 Addendum C), whatever the caller's options say.
+	opts := req.Options
+	opts.KeepProvisional = true
+	report, _, err := req.Store.ImportReconcile(ctx, snap.Export, opts)
 	if err != nil {
 		// The report is returned with the error: it lists the workflow
 		// conflicts a refused import found (MTIX-95.31.13).

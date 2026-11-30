@@ -217,10 +217,12 @@ Doctor shows these rows only when they apply:
   process clears on its own; a lone `mtix.db-wal` or `mtix.db-shm` file left
   behind by a crash goes away after any normal mtix command (for example `mtix
   doctor`), which replays it. (3) Both identities exist and differ (the store
-  was recreated or replaced, for example rebuilt from an export): no mtix
-  command re-lists a board under a new store identity, so put the original
-  store file (`.mtix/data/mtix.db`) back from a backup or from the previous
-  copy of the checkout. Reading the identity creates no file next to the store
+  was recreated or replaced, for example rebuilt from an export). If the
+  operator trusts the replacement, run `mtix dispatcher unlist --yes <absolute-checkout-path>`
+  from a host shell, using the physical checkout path printed by doctor. This
+  removes the old listing and any enrollment for that checkout. Then run
+  `mtix agent register <agent-id>` in the checkout to list the new store for
+  local scanning. Unlist records an unlist audit entry that earlier builds do not read, so after an unlist the host registry is not readable by an older mtix (forward-only: do not roll back the binary after using it). A repeat unlist of the same path reports not found and is safe to ignore. To keep the previous identity, restore the original store from backup. Reading the identity creates no file next to the store
   (no WAL or shm); it tries up to three times, 15 ms apart, before it declines,
   so a busy store is not declined by chance. Run `mtix doctor` again until the
   row is gone.
@@ -273,7 +275,9 @@ Doctor shows these rows only when they apply:
   a row whose fix starts with STOP prints no command (see below).
   The lock fix is `mtix doctor --fix`: it moves the lock aside, never removes
   it, only when it is not a regular file (nothing can hold it) and refuses a lock
-  that a live enrollment holds. A regular lock that cannot be probed cannot be
+  that a live enrollment holds.
+  The move is not atomic with its check, and this is accepted: a lock a live enrolment creates in a microsecond window is moved under the aside name (enroll.lock.unprobeable) and the fix puts it back by checking the lock path and then renaming, which is itself not atomic; if a third process took a fresh lock at the lock path first, the put-back is refused and the fix fails with an error naming the aside file, and a lock created between that check and the rename is replaced, so two holders can exist; after a refused put-back the held lock stays under the aside name for the rest of that enrolment, so later probes see the lock as free, other commands can write until the enrolment writes its marker, and a second enrolment can run at the same time, and doctor does not report the aside file afterwards; run the fix with no other mtix process in the worktree, and run one enrolment at a time.
+  A regular lock that cannot be probed cannot be
   proven unheld, so its row asks the project maintainer instead of printing a command; the prose
   also names the lock directory, because its owner or a link there fails the probe too.
   While the marker is torn or the lock cannot be probed, doctor prints its rows
@@ -841,7 +845,7 @@ Output:
 
 ```
 PROJ-1: Build authentication module
-  Progress: 67% (2/3 children complete)
+  Progress: 66% (2/3 children complete)
   Children: 3 total, 2 done, 0 blocked, 1 open
 ```
 
@@ -1778,6 +1782,8 @@ runs this program for you. Whether a Stop hook re-arms the waiter after a wake-d
 | `agent.stale_threshold` | `24h` | Duration before agent is considered stale |
 | `agent.stuck_timeout` | `0` (disabled) | Auto-unclaim stuck agents after this duration |
 | `session.timeout` | `4h` | Max session duration before auto-end |
+| `daemon.log.max_size` | `10MiB` | Size at which the daemon's own log `.mtix/logs/daemon.log` rotates: bytes, or a number with a `KiB`, `MiB` or `GiB` suffix, from 64KiB to 1GiB. Restart the daemon to apply |
+| `daemon.log.keep` | `5` | Rotated daemon log files kept (1 to 100). The daemon log never exceeds max_size x (keep+1) |
 | `data.soft_delete_retention` | `720h` (30 days) | Time before soft-deleted nodes are purged |
 | `sync.keep_roles` | (none) | Comma-separated hub roles that `mtix sync harden` leaves with their access (see "Hub privileges"); PUBLIC, data-API and `pg_` roles are refused. Setting it turns on strict mode: the doctor's `hub-privileges` check then fails, instead of warning, whenever `mtix sync harden` would report a finding, or when the check cannot run |
 | `sync.hub_contact` | `activity` | When `mtix daemon` contacts the hub: `activity`, `interval:<duration>` (at least 1s) or `manual`. A board created before this key keeps contacting the hub at the daemon's own `--interval` until you set it; `mtix config get sync.hub_contact` shows that. |
@@ -2888,8 +2894,17 @@ pull's position either, so later changes keep arriving.
   peer close one of the two with `mtix cancel <id> --reason "duplicate of
   <other-id>"` (resolve prints the new id; `mtix sync quarantine list --json`
   keeps it as `recreated_as`). If the author peer still holds the task and nobody
-  here needs it, use `--accept`. A record settled by accept stays stored only in
-  this project's store, so keep that store. If the skipped task's parent was
+  here needs it, use `--accept`. A skipped ROOT task creation on a peer with a
+  relay and no hub is the exception: roots need a hub, so `mtix sync quarantine resolve --recreate` is refused
+  there and the row stays open. Run `--accept` on that peer, then create the
+  root again on a hub-connected peer (a peer with a hub DSN) with `mtix create`,
+  reading the record's content with `mtix sync quarantine list --json`; it
+  reaches the first peer through the relay. The author peer still holds its own
+  original root, so once the new root arrives it holds both copies: close one
+  with `mtix cancel <id> --reason "duplicate of <other-id>"`. `mtix doctor`
+  prints this fix for such a row. A deployment where no peer has a hub cannot create a root task at
+  all, so a skipped root there can only be accepted. A record settled by accept
+  stays stored only in this project's store, so keep that store. If the skipped task's parent was
   itself skipped, resolve the parent first: a child is recreated under the
   parent's new id, and is refused while the parent is open or was accepted, or as
   ambiguous when another peer also had a create of the parent's id skipped. A
@@ -3049,8 +3064,8 @@ refuse it.
   prints `push:
   held event <id> ...` for each newly held event and `held: N events
   not pushed ...` at the end. (Before 0.5.4, one such event failed
-  every push.) There are three kinds of hold; the reason starts with its
-  kind:
+  every push.) There are four kinds of hold (a dependent hold has two
+  forms, listed separately); the reason starts with its kind:
   - **Permanent** (`too large: ...`, `refused: ...`): a payload over the
     limit, a broken nesting-depth, id or Lamport/vector-clock cap rule,
     or an event id the hub already holds with other content (see
@@ -3093,6 +3108,66 @@ refuse it.
     one of the held task's old numbers. The reason names the earliest
     held creation, and the link pushes once no creation made before it
     is held.
+  - **No logged creation** (`no logged creation: task <id> (uid
+    "<uid>") has no creation in the sync log, so no peer holds it; see
+    mtix sync doctor`): the task is on this board, but the local sync log
+    holds no creation of it, so no teammate's replica holds it and every
+    one would quarantine its changes. This happens to a task a merge
+    import (`mtix import --mode merge`) added before the project first
+    synced, or a task made before the sync log existed. Push holds every
+    change of the task, every change of a task below it (the creation of
+    a child task included) and every dependency link or unlink to or from
+    it, and never sends them. The reason names the topmost such task.
+    Changes of tasks whose creation is in the log push as before, in the
+    same run. Every push checks these holds again: once the sync log
+    holds the task's creation (a `mtix sync pull` brought a teammate's
+    creation of the same task), push releases the held changes of a task
+    that is live here and sends them. Until then the `mtix sync doctor`
+    check `tasks peers do not hold` fails, names each such task with how
+    many of its changes are held, and gives the fix in `fix` (also with
+    `--json`): read the task with `mtix show <id> --json`, make it again
+    as a new task with `mtix create "<its title>" --under <parent>
+    --description ... --prompt ... --acceptance ...` (then its child
+    tasks under the new task, and its comments with `mtix comment`), then
+    run `mtix delete <id> --cascade`. Push sends the new task like any
+    other.
+
+    Retired holds. A held change names a task: the task in its reason,
+    and every task on its lines (its own task, the task a link points to,
+    and the tasks above each). For every task a held change names,
+    whichever held change put it there (a change of the task itself, a
+    child created under it, any change of a task below it, or a link to
+    or from it):
+    - a delete of the task made here before the sync log held its
+      creation is never sent, even after a later pull brings a
+      teammate's creation of the same task (reason `... was deleted here
+      before the sync log held its creation, so this delete is never
+      sent`), so this replica alone keeps the old task deleted and the
+      teammate's task stays live on every peer;
+    - while the task stays deleted here (its latest delete was made
+      before the creation was logged), its other held changes and those
+      of the tasks below it are not sent either (reason `... so this
+      change is not sent while the task stays deleted here; it is sent if
+      the task is undeleted, once the sync log holds its creation`);
+    - a task `mtix gc` purged before the sync log held its creation
+      counts as deleted before any later logged creation: its held
+      changes, and those of the tasks below it and of links to or from
+      it, are never sent, even after a later pull brings the task back
+      here live with the teammate's content (reason `no logged creation:
+      purged: task <id> (uid "<uid>") was purged from this board before
+      the sync log held its creation, so this change is never sent`);
+    - a delete made after the creation is logged is an ordinary delete
+      of a shared task and is sent after the held changes; the latest
+      delete decides, so a task deleted, undeleted, and deleted again
+      after the pull sends that later delete.
+
+    After the fix the check passes with a note, and the held changes stay
+    held as a record. `mtix undelete <id>` makes the check fail again
+    before the pull; after the pull, an undeleted task's held changes are
+    sent and only its earlier delete stays held. The `held push
+    events` check leaves these holds to `tasks peers do not hold`. Never
+    delete quarantine rows for this, and never run `mtix sync backfill
+    --force`: it re-sends every task's history.
 
   Once a clock hold on a task's creation clears, the creation and the
   changes of its subtree go through the ordinary push, in the same run.
@@ -3515,6 +3590,37 @@ messages describe actual automatic publications; routine idle ticks produce no
 export-success lines at the default log level. Direct explicit exports retain
 their timestamp contract.
 
+The daemon also writes its own log, `.mtix/logs/daemon.log`, through a built-in
+size-capped rotator, so this log needs no administrator setup on any platform.
+It rotates at `daemon.log.max_size` (default `10MiB`; a whole number of bytes or
+a number with a `KiB`, `MiB` or `GiB` suffix, from 64KiB to 1GiB) and keeps
+`daemon.log.keep` rotated files (default `5`, from 1 to 100), named
+`daemon.log.1` (newest) to `daemon.log.N`. Together the files never exceed
+max_size x (keep+1), 60 MiB by default. They are owner-only (mode 0600) and
+mtix never follows a symlink at those paths. Change the bounds with
+`mtix config set daemon.log.max_size 5MiB` and `mtix config set daemon.log.keep 3`,
+then restart the daemon (`mtix daemon stop`, then `mtix daemon start`); a
+restart also removes rotated files numbered above the new keep. A successful
+automatic export writes nothing to this log at the default level. The
+supervisor capture files described next now hold only output printed outside the
+logger, and crash output.
+
+`mtix doctor` always includes the `daemon.log.rotation` row. It passes, and says
+that no daemon own log has been written yet, while the daemon has logged
+nothing (a healthy daemon at the default level may never log). It warns, in
+text and `--json`, when the log files together exceed max_size x (keep+1),
+when a rotation or open failure is on record (the daemon records it in
+`.mtix/logs/daemon.log.rotation.json`, which the next successful rotation
+removes; while the file cannot be opened the daemon writes its log lines to
+stderr, which the supervisor capture holds), or when `.mtix/logs` or a log file
+is not a real directory or regular file. The row carries the byte totals and a
+fix made of commands computed from the current settings; `--fix` never deletes
+logs. To verify, run `mtix doctor --json` and check that the
+`daemon.log.rotation` row has status `pass`. If it warns, run its fix, then run
+doctor again until it passes. The deprecated `mtix sync daemon` alias writes the
+same capped log; only one daemon runs per project, and only the process that
+holds the daemon lock rotates the files.
+
 An automatic export of a board whose exported content has not changed since
 the last publication does no whole-board work: it does not export the store,
 decode or validate `tasks.json`, compute the export hashes, or (on Linux and
@@ -3706,6 +3812,20 @@ mtix refuses such filesystems at open regardless.
 
 Useful to know:
 
+- **The relay root may be a symlink.** `sync.relay.dir` can be a symlink, for example to a mounted drive. Every relay command (`tick`, the daemon relay phase, `republish`, `reset-peer`, `clone --export`, `status`, ingest) resolves it once and works under the resolved real path, and `mtix sync doctor` (also `--json`) reports an INFO `relay root` row naming that real path instead of failing. Symlinks below the root (`peers/`, `peers/<peer-id>/`, `peers/<peer-id>/segments/`, `bootstrap/`) are still refused with `RELAY_SYMLINK`; mtix never follows them.
+- **A relay-attached store runs in provisional mode.** While `sync.relay.dir`
+  is set, every child task this peer creates gets a provisional id (a uid-shaped
+  segment, for example `PROJ-1.u0192f2e07a3b`), never a clean number, so two
+  relay peers that add a child under the same parent cannot collide. A task
+  that was published to or ingested from the relay is
+  never settled or renumbered, by this peer or a hub. Root tasks are numbered by a hub, so a peer
+  that has a relay and no hub refuses `mtix create` for a root with the message
+  "root tasks need a hub": create the root on a hub-connected peer, and it
+  reaches this peer through the relay. A peer with both a relay and a hub may
+  create roots. A store with a hub and no relay is unchanged and keeps clean
+  numbers. Do not put a provisional id in a commit or a pull request (see
+  "Provisional vs settled IDs"). `mtix doctor` and `mtix sync doctor` show the
+  row `relay provisional mode` on a relay-attached store, also under `--json`.
 - **A relay and a hub can both be configured.** The gateway publishes events
   it pulled from the hub on its next relay pass. Its next hub push sends
   newly ingested relay events with their original IDs. If that push fails,
@@ -3808,7 +3928,7 @@ because no process was sitting there to be woken.
 > through a relay, or a hub is configured) is refused before anything is written:
 > the clone is a merge, which would keep the peer's local values with no sync event
 > and then move its ingest cursors past the events that would correct them, so the
-> peer would silently diverge. To rejoin, join as a NEW peer in a new project and retire the old one. Run `mtix sync relay tick` in the old project, then `mtix sync quarantine list --json`: an entry with source relay and relay.state open means relay ingest skipped a task from another peer (for example two peers that took the same task number) and the record is stored but not applied, so STOP, do not continue: keep the old project, do not run `mtix sync relay retire-peer`, and settle every open relay record first: read each with `mtix sync quarantine list --json`, then choose per record. `mtix sync quarantine resolve --handle <handle> --accept --reason <why>` keeps it unapplied (use it when the author peer still holds the task), and the record then stays stored only in the old project, so keep that project. `mtix sync quarantine resolve --handle <handle> --recreate --reason <why>` (a skipped task creation only) adds a NEW task here that syncs to every peer, including the author, who then holds both copies: on the author peer close one with `mtix cancel <id> --reason "duplicate of <other-id>"`. When none is open, start this recovery again from step 1. Doctor shows the same as the failing `relay quarantined records` row with the exact command. Otherwise run `mtix sync relay clone --export` so the relay holds a snapshot that includes the old project's work. In a new project made with `mtix init` (the same prefix as the old project), set a new `sync.relay.peer_id` (never the old one: a reused id inherits the old published stream, which the new journal lacks, so publishing stops with `RELAY_PUBLISHER_DIVERGED` and the old project's own last work never arrives). Copy the key epoch files from `.mtix/relay/keys/` into the new project's `.mtix/relay/keys/` out of band (directory mode 0700, files mode 0600, never printed), run `mtix config set sync.relay.dir <dir>`, stop any daemon there with `mtix daemon stop`, then `mtix daemon uninstall` (for a daemon installed as an OS service, run `mtix daemon stop` first, which ends the running instance and keeps it stopped until `mtix daemon start` (on macOS it unloads the launchd job, so KeepAlive cannot restart it), then `mtix daemon uninstall`, which removes the service and succeeds when none is installed, then check that `mtix daemon status` fails, which it does for a stopped or missing service; stop a foreground `mtix daemon` or `mtix sync daemon` where it runs, with Ctrl-C or by closing its terminal; a waiter, `mtix inbox --wait`, starts a detached listener: end every waiter in that project first, then run `mtix daemon stop --listener`, which asks the listener to exit and waits until the daemon lock is free, and check that `mtix daemon status --listener` exits 10, which means the daemon lock is free and nothing runs (exit 1 is an error such as running outside a project and never means none; exit 12 means a daemon, such as a foreground `mtix daemon` or `mtix sync daemon`, still holds the lock: stop it where it runs, then check again; exit 8 means a process that could not be verified holds it); `mtix daemon status --listener` also lists the pid and the live waiters; Addressed sends publish even with every daemon stopped; retiring a peer does not disable these senders. In the project being stopped, do not run `mtix comment --to` or `mtix annotate --to`; stop the MCP server (`mtix mcp`) in its client and disable automatic restart; stop `mtix serve` where it runs (Ctrl-C in its terminal, or stop its supervisor and disable automatic restart). Pause agents, hooks and automation that can send or restart these processes. Wait for in-flight sends to finish before continuing: a send starts a push that can run for up to five minutes, so wait at least five minutes after the last send. Keep these senders stopped in the old project through retirement and never resume them there after retirement. Resume them only in the new project after the recovery checks pass, or in the old project if recovery is abandoned before retirement.), and run `mtix sync relay clone` (attach is not part of joining, before or after clone: it needs local history and refuses an empty project with `RELAY_NO_SHARED_PROJECT`). Stop the daemon in the old project too with `mtix daemon stop`, then `mtix daemon uninstall` (for a daemon installed as an OS service, run `mtix daemon stop` first, which ends the running instance and keeps it stopped until `mtix daemon start` (on macOS it unloads the launchd job, so KeepAlive cannot restart it), then `mtix daemon uninstall`, which removes the service and succeeds when none is installed, then check that `mtix daemon status` fails, which it does for a stopped or missing service; stop a foreground `mtix daemon` or `mtix sync daemon` where it runs, with Ctrl-C or by closing its terminal; a waiter, `mtix inbox --wait`, starts a detached listener: end every waiter in that project first, then run `mtix daemon stop --listener`, which asks the listener to exit and waits until the daemon lock is free, and check that `mtix daemon status --listener` exits 10, which means the daemon lock is free and nothing runs (exit 1 is an error such as running outside a project and never means none; exit 12 means a daemon, such as a foreground `mtix daemon` or `mtix sync daemon`, still holds the lock: stop it where it runs, then check again; exit 8 means a process that could not be verified holds it); `mtix daemon status --listener` also lists the pid and the live waiters; Addressed sends publish even with every daemon stopped; retiring a peer does not disable these senders. In the project being stopped, do not run `mtix comment --to` or `mtix annotate --to`; stop the MCP server (`mtix mcp`) in its client and disable automatic restart; stop `mtix serve` where it runs (Ctrl-C in its terminal, or stop its supervisor and disable automatic restart). Pause agents, hooks and automation that can send or restart these processes. Wait for in-flight sends to finish before continuing: a send starts a push that can run for up to five minutes, so wait at least five minutes after the last send. Keep these senders stopped in the old project through retirement and never resume them there after retirement. Resume them only in the new project after the recovery checks pass, or in the old project if recovery is abandoned before retirement.), so it stops publishing under the retired id; in the old project only, record its current value with `mtix config get sync.push_on_addressed_send`, then run `mtix config set sync.push_on_addressed_send false`, which every addressed send rereads, so it covers the CLI, MCP and serve (a send made with it off still commits locally and is not published, so keep to the stops above); if recovery is abandoned before retirement, restore the recorded value there with `mtix config set sync.push_on_addressed_send <recorded value>`, never an assumed true; then run `mtix sync relay tick` in the new project: it publishes under the new id and re-reads the old id's stream from the start (replaying it is harmless). Verify with `mtix list --json --all-projects --limit 100000 --fields uid` in the new project and the old project: in each the number of `uid` entries read must equal its `total` (otherwise the read was truncated and the check STOPS), and compare by the `uid` field, never by id or title. If the new project lacks any uid the old project holds, or the counts differ, STOP, do not continue: restart the daemon in the old project with `mtix daemon install` (for a service removed with `mtix daemon uninstall`, run `mtix daemon install` again; start a foreground daemon again where it ran), restore the old project's recorded `sync.push_on_addressed_send` value with `mtix config set sync.push_on_addressed_send <recorded value>`, and keep using the old project, leave the new project unused (delete nothing), do not run `mtix sync relay retire-peer`, and ask the project maintainer, telling them the new project's peer id. Only when both checks passed, run `mtix sync relay retire-peer <old-peer-id>` (`mtix config get sync.relay.peer_id` in the old project shows it; unset means the machine id: read the `this peer` line of `mtix sync relay status` in the old project) so the retired id no longer holds the prune window. Stop using the old project. When a clone into a workspace that does not
+> peer would silently diverge. To rejoin, join as a NEW peer in a new project and retire the old one. Run `mtix sync relay tick` in the old project, then `mtix sync quarantine list --json`: an entry with source relay and relay.state open means relay ingest skipped a task from another peer (for example two peers that took the same task number) and the record is stored but not applied, so STOP, do not continue: keep the old project, do not run `mtix sync relay retire-peer`, and settle every open relay record first: read each with `mtix sync quarantine list --json`, then choose per record. `mtix sync quarantine resolve --handle <handle> --accept --reason <why>` keeps it unapplied (use it when the author peer still holds the task), and the record then stays stored only in the old project, so keep that project. `mtix sync quarantine resolve --handle <handle> --recreate --reason <why>` (a skipped task creation only, and refused for a skipped root on a peer with a relay and no hub: there accept it, then create the root again on a hub-connected peer, because with no hub on any peer a root cannot be created at all) adds a NEW task here that syncs to every peer, including the author, who then holds both copies: on the author peer close one with `mtix cancel <id> --reason "duplicate of <other-id>"`. When none is open, start this recovery again from step 1. Doctor shows the same as the failing `relay quarantined records` row with the exact command. Otherwise run `mtix sync relay clone --export` so the relay holds a snapshot that includes the old project's work. In a new project made with `mtix init` (the same prefix as the old project), set a new `sync.relay.peer_id` (never the old one: a reused id inherits the old published stream, which the new journal lacks, so publishing stops with `RELAY_PUBLISHER_DIVERGED` and the old project's own last work never arrives). Copy the key epoch files from `.mtix/relay/keys/` into the new project's `.mtix/relay/keys/` out of band (directory mode 0700, files mode 0600, never printed), run `mtix config set sync.relay.dir <dir>`, stop any daemon there with `mtix daemon stop`, then `mtix daemon uninstall` (for a daemon installed as an OS service, run `mtix daemon stop` first, which ends the running instance and keeps it stopped until `mtix daemon start` (on macOS it unloads the launchd job, so KeepAlive cannot restart it), then `mtix daemon uninstall`, which removes the service and succeeds when none is installed, then check that `mtix daemon status` fails, which it does for a stopped or missing service; stop a foreground `mtix daemon` or `mtix sync daemon` where it runs, with Ctrl-C or by closing its terminal; a waiter, `mtix inbox --wait`, starts a detached listener: end every waiter in that project first, then run `mtix daemon stop --listener`, which asks the listener to exit and waits until the daemon lock is free, and check that `mtix daemon status --listener` exits 10, which means the daemon lock is free and nothing runs (exit 1 is an error such as running outside a project and never means none; exit 12 means a daemon, such as a foreground `mtix daemon` or `mtix sync daemon`, still holds the lock: stop it where it runs, then check again; exit 8 means a process that could not be verified holds it); `mtix daemon status --listener` also lists the pid and the live waiters; Addressed sends publish even with every daemon stopped; retiring a peer does not disable these senders. In the project being stopped, do not run `mtix comment --to` or `mtix annotate --to`; stop the MCP server (`mtix mcp`) in its client and disable automatic restart; stop `mtix serve` where it runs (Ctrl-C in its terminal, or stop its supervisor and disable automatic restart). Pause agents, hooks and automation that can send or restart these processes. Wait for in-flight sends to finish before continuing: a send starts a push that can run for up to five minutes, so wait at least five minutes after the last send. Keep these senders stopped in the old project through retirement and never resume them there after retirement. Resume them only in the new project after the recovery checks pass, or in the old project if recovery is abandoned before retirement.), and run `mtix sync relay clone` (attach is not part of joining, before or after clone: it needs local history and refuses an empty project with `RELAY_NO_SHARED_PROJECT`). Stop the daemon in the old project too with `mtix daemon stop`, then `mtix daemon uninstall` (for a daemon installed as an OS service, run `mtix daemon stop` first, which ends the running instance and keeps it stopped until `mtix daemon start` (on macOS it unloads the launchd job, so KeepAlive cannot restart it), then `mtix daemon uninstall`, which removes the service and succeeds when none is installed, then check that `mtix daemon status` fails, which it does for a stopped or missing service; stop a foreground `mtix daemon` or `mtix sync daemon` where it runs, with Ctrl-C or by closing its terminal; a waiter, `mtix inbox --wait`, starts a detached listener: end every waiter in that project first, then run `mtix daemon stop --listener`, which asks the listener to exit and waits until the daemon lock is free, and check that `mtix daemon status --listener` exits 10, which means the daemon lock is free and nothing runs (exit 1 is an error such as running outside a project and never means none; exit 12 means a daemon, such as a foreground `mtix daemon` or `mtix sync daemon`, still holds the lock: stop it where it runs, then check again; exit 8 means a process that could not be verified holds it); `mtix daemon status --listener` also lists the pid and the live waiters; Addressed sends publish even with every daemon stopped; retiring a peer does not disable these senders. In the project being stopped, do not run `mtix comment --to` or `mtix annotate --to`; stop the MCP server (`mtix mcp`) in its client and disable automatic restart; stop `mtix serve` where it runs (Ctrl-C in its terminal, or stop its supervisor and disable automatic restart). Pause agents, hooks and automation that can send or restart these processes. Wait for in-flight sends to finish before continuing: a send starts a push that can run for up to five minutes, so wait at least five minutes after the last send. Keep these senders stopped in the old project through retirement and never resume them there after retirement. Resume them only in the new project after the recovery checks pass, or in the old project if recovery is abandoned before retirement.), so it stops publishing under the retired id; in the old project only, record its current value with `mtix config get sync.push_on_addressed_send`, then run `mtix config set sync.push_on_addressed_send false`, which every addressed send rereads, so it covers the CLI, MCP and serve (a send made with it off still commits locally and is not published, so keep to the stops above); if recovery is abandoned before retirement, restore the recorded value there with `mtix config set sync.push_on_addressed_send <recorded value>`, never an assumed true; then run `mtix sync relay tick` in the new project: it publishes under the new id and re-reads the old id's stream from the start (replaying it is harmless). Verify with `mtix list --json --all-projects --limit 100000 --fields uid` in the new project and the old project: in each the number of `uid` entries read must equal its `total` (otherwise the read was truncated and the check STOPS), and compare by the `uid` field, never by id or title. If the new project lacks any uid the old project holds, or the counts differ, STOP, do not continue: restart the daemon in the old project with `mtix daemon install` (for a service removed with `mtix daemon uninstall`, run `mtix daemon install` again; start a foreground daemon again where it ran), restore the old project's recorded `sync.push_on_addressed_send` value with `mtix config set sync.push_on_addressed_send <recorded value>`, and keep using the old project, leave the new project unused (delete nothing), do not run `mtix sync relay retire-peer`, and ask the project maintainer, telling them the new project's peer id. Only when both checks passed, run `mtix sync relay retire-peer <old-peer-id>` (`mtix config get sync.relay.peer_id` in the old project shows it; unset means the machine id: read the `this peer` line of `mtix sync relay status` in the old project) so the retired id no longer holds the prune window. Stop using the old project. When a clone into a workspace that does not
 > sync finds a task whose status, assignee, agent state, wake time or deletion state
 > differs from the snapshot's, it writes nothing and lists each conflict; rerun it
 > with `--prefer theirs|ours`, or `--theirs ID,ID` and `--ours ID,ID` (the same rules
@@ -4491,6 +4611,10 @@ for the full tradeoff.
 
 ### Hub health checks
 
+`mtix sync doctor` reports on the local store, the Postgres hub, and the
+relay. There is no fixed number of checks: the report depends on
+configuration and what the doctor can reach.
+
 When `PG reachable` fails, `queue draining`, `schema current` and
 `hub-privileges` are `SKIPPED` with a hub-unreachable reason. Restore hub
 connectivity and run `mtix sync doctor` again before diagnosing the pusher.
@@ -4503,15 +4627,12 @@ not itself fail the report, but the failed `PG reachable` check still
 returns exit code 2. Unified `mtix doctor` reports the skipped rows as
 `INFO` (`"status": "info"` in JSON), with the same reason.
 
-```bash
-mtix sync doctor             # health checks: PG reachable, schema current,
-                             #   queue draining, no orphan applied,
-                             #   board matches sync log, quarantined
-                             #   events, valid node ids, unique node
-                             #   uids, held push events, self-replay
-                             #   conflict rows (informational), secrets
-                             #   file mode, hub triggers, hub privileges
-```
+Hub checks cover reachability, schema, triggers, and privileges. When
+`sync.relay.dir` is unset, `relay configured` passes. When set, the doctor
+checks whether the relay directory is reachable and its relay record is
+readable. If both checks pass, it checks the key, publishing, peers,
+medium, continuity, poll cadence, snapshots, and privacy. Local checks
+also report quarantined relay records.
 
 The `board matches sync log` check runs on a project that syncs. It
 fails while the local sync log creates a task that the board lacks, with

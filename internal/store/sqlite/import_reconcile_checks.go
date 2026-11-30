@@ -23,6 +23,9 @@ func (s *Store) validateImportUIDs(
 	if err := s.classifyAgainstLocal(ctx, data, opts, report); err != nil {
 		return err
 	}
+	if err := s.refuseHeldProvisional(ctx, data, opts, report); err != nil {
+		return err
+	}
 	return rejectConflicts(report)
 }
 

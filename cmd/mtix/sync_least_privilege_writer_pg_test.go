@@ -37,6 +37,7 @@ func skillWriterGrants(t *testing.T, skill string) []documentedGrant {
 	var out []documentedGrant
 	for _, block := range regexp.MustCompile("(?s)```sql\n(.*?)```").FindAllStringSubmatch(skill, -1) {
 		for _, line := range strings.Split(block[1], "\n") {
+			line = strings.TrimLeft(line, " ") // SQL fences can be nested under list items.
 			if !strings.HasPrefix(line, "GRANT ") || !strings.Contains(line, " TO mtix_writer;") ||
 				strings.HasPrefix(line, "GRANT CONNECT") {
 				continue

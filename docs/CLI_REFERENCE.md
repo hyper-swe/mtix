@@ -805,6 +805,7 @@ Task Scheduler and foreground runs do not exit to self-restart after upgrades.
 - `status` — status the per-user experimental dispatcher service
 - `stop` — stop the per-user experimental dispatcher service
 - `uninstall` — uninstall the per-user experimental dispatcher service
+- `unlist <absolute-checkout-path>` — Remove a checkout listing and its enrollment from this host
 ---
 
 ## install
@@ -875,6 +876,21 @@ stop the per-user experimental dispatcher service
 **Usage:** `uninstall`
 
 uninstall the per-user experimental dispatcher service
+---
+
+## unlist
+
+**Usage:** `unlist <absolute-checkout-path>`
+
+Remove a checkout listing and its enrollment from this host
+
+Use the physical checkout path printed by doctor. After unlisting, register an agent from a host shell in the checkout to list a trusted replacement store for local scanning. Unlist records an unlist audit entry that earlier builds do not read, so after an unlist the host registry is not readable by an older mtix (forward-only: do not roll back the binary after using it). A repeat unlist of the same path reports not found and is safe to ignore.
+
+### Flags
+
+| Flag | Short | Description | Default |
+|------|-------|-------------|---------|
+| `--yes` |  | Confirm removal of the named checkout's listing and enrollment | false |
 ---
 
 ## docs
@@ -2227,7 +2243,11 @@ Use --install to print a systemd unit (linux) or launchd plist
 
 Run sync health checks (FR-18)
 
-Run health checks against the local store and the BYO Postgres hub:
+Run health checks for the local store, the BYO Postgres hub, and the relay.
+There is no fixed number of checks: the report depends on configuration
+and what the doctor can reach.
+
+Local and hub checks include:
 
   PG reachable           - opens pool + Ping
   Schema current         - sync_projects table exists with expected columns,
@@ -2358,6 +2378,12 @@ it, an mtix object owned by another role, and a membership through which
 a role can reach every table. If the hub is reachable but the check cannot
 run, it is a WARN by default and fails in strict mode. The check contacts
 the hub only while the doctor runs.
+
+Relay checks: when sync.relay.dir is unset, relay configured passes.
+When set, the doctor checks whether the relay directory is reachable
+and its relay record is readable. If both checks pass, it checks the
+key, publishing, peers, medium, continuity, poll cadence, snapshots,
+and privacy. Local checks also report quarantined relay records.
 
 Exit code: 0 on all-pass, including checks that pass with a WARN; 2 if
 any check fails. --json output for agents and CI consumption.
@@ -2727,6 +2753,13 @@ another peer also had a create of the parent's id skipped. A second recreate of 
 event already recreated (a republish skipped it again) is refused; accept it. Later events the
 other peer sent for its own copy are separate records; settle each one
 (--accept after reading it). They are not remapped.
+
+--recreate of a skipped ROOT task is refused on a peer with a relay and no hub
+(roots need a hub), and the record stays open: use --accept there, then create
+the root again on a hub-connected peer. The author peer still holds its own
+original root, so once the new root arrives it holds both copies: close one with
+mtix cancel <id> --reason "duplicate of <other-id>". With no hub on any peer a
+root cannot be created at all.
 
 --accept records that you reviewed the record and keep it unapplied. Its content
 stays stored, and only in this project's store, so keep that store; read it with

@@ -20,6 +20,8 @@ import (
 func symlinkedRelayRoot(t *testing.T) (link, realDir string) {
 	t.Helper()
 	dir, _ := initDiagnosticRelay(t, true)
+	// The fixture stays a relay-only peer; a test that must create a root does
+	// it through runCreateAsHybridPeer, which sets a hub DSN for that call only.
 	realDir, err := filepath.EvalSymlinks(dir)
 	require.NoError(t, err)
 	link = filepath.Join(t.TempDir(), "relay-link")
@@ -30,7 +32,7 @@ func symlinkedRelayRoot(t *testing.T) (link, realDir string) {
 
 func TestAppendRelayChecks_SymlinkedRoot_PassesWithInfoRowNamingRealPath(t *testing.T) {
 	link, realDir := symlinkedRelayRoot(t)
-	require.NoError(t, runCreate("Publishable task", "", "", 3, "", "", "", "", ""))
+	require.NoError(t, runCreateAsHybridPeer(t, "Publishable task"))
 
 	got := appendRelayChecks(t.Context(), DoctorReport{OverallPass: true})
 	require.True(t, got.OverallPass, "a symlinked relay root is not a failure")
@@ -80,7 +82,7 @@ func TestCollectRelayStatus_SymlinkedRoot_ReportsRealPath(t *testing.T) {
 
 func TestOpenRelayStack_SymlinkedRoot_TickWorksUnderRealPath(t *testing.T) {
 	_, realDir := symlinkedRelayRoot(t)
-	require.NoError(t, runCreate("Publishable task", "", "", 3, "", "", "", "", ""))
+	require.NoError(t, runCreateAsHybridPeer(t, "Publishable task"))
 	stack, err := openRelayStack()
 	require.NoError(t, err)
 	require.Equal(t, filepath.Join(realDir, tick.PeersDirName), stack.PeersDir)

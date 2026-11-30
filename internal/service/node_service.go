@@ -54,6 +54,10 @@ type NodeService struct {
 	// FlushSettlement can drain them on shutdown.
 	settlement *SettlementService
 	settleWG   sync.WaitGroup
+
+	// transports reports which sync transports the store has (FR-21 §7).
+	// Nil means neither: creation behaves as it did before the relay existed.
+	transports TransportProbe
 }
 
 // NewNodeService creates a NodeService with all required dependencies.
@@ -136,6 +140,9 @@ func (svc *NodeService) CreateNodeInTx(ctx context.Context, req *CreateNodeReque
 	if err := svc.validateCreateRequest(req); err != nil {
 		return nil, err
 	}
+	if err := svc.guardRootCreate(req); err != nil {
+		return nil, err
+	}
 
 	now := svc.clock()
 	node, err := svc.buildNode(ctx, req, now)
@@ -167,9 +174,45 @@ func (svc *NodeService) persistCreatedNode(ctx context.Context, node *model.Node
 	return svc.store.CreateNodeAllocated(ctx, node, store.CreateNodeOptions{
 		Assignee:            req.Assignee,
 		ClaimParentAssignee: svc.canInheritClaim(req.Creator),
-		Provisional:         node.ParentID != "" && svc.settlement.Enabled() && !svc.settlement.Reachable(),
+		Provisional:         svc.isProvisionalChild(node),
 		InTx:                inTx,
 	})
+}
+
+// isProvisionalChild decides whether a create is born provisional (a
+// uid-tailed id). A child is provisional when a relay is attached, whether
+// or not settlement is configured: a relay-only peer never sees hub grants,
+// so a clean number could collide (FR-21 §7, ADR-003 Addendum C rule 1). It
+// is also provisional when the hub is configured but unreachable (ADR-003
+// §4). Roots are never provisional (ADR-003 §4).
+func (svc *NodeService) isProvisionalChild(node *model.Node) bool {
+	return svc.provisionalUnder(node.ParentID)
+}
+
+// provisionalUnder is the single provisional decision for a child minted under
+// parentID (empty for a root, which is never provisional). CreateNode,
+// Decompose and the decompose dry-run preview all call it, so no child-minting
+// path can number a clean child on a relay-attached store (FR-21 §7).
+func (svc *NodeService) provisionalUnder(parentID string) bool {
+	if parentID == "" {
+		return false
+	}
+	if svc.relayAttached() {
+		return true
+	}
+	return svc.settlement.Enabled() && !svc.settlement.Reachable()
+}
+
+// guardRootCreate refuses a root create on a store that has a relay and no
+// hub: roots are always hub-numbered (ADR-003 §4), and a relay-only peer
+// cannot number one without colliding (ADR-003 Addendum C rule 1, FR-21 §7).
+// It runs before any sequence is consumed, so a refusal writes nothing.
+// Returns ErrInvalidInput.
+func (svc *NodeService) guardRootCreate(req *CreateNodeRequest) error {
+	if req.ParentID != "" || !svc.relayAttached() || svc.hubConfigured() {
+		return nil
+	}
+	return fmt.Errorf("%s: %w", rootNeedsHubMessage, model.ErrInvalidInput)
 }
 
 // broadcastCreatedNode publishes creation and its committed initial claim in order.
@@ -185,7 +228,7 @@ func (svc *NodeService) broadcastCreatedNode(ctx context.Context, node *model.No
 // request goroutine so the create call never blocks on the hub; settleWG lets
 // FlushSettlement join it on shutdown.
 func (svc *NodeService) scheduleSettlement() {
-	if !svc.settlement.Reachable() {
+	if !svc.settlement.Reachable() || svc.relayAttached() {
 		return
 	}
 	svc.settleWG.Add(1)

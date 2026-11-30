@@ -90,7 +90,11 @@ func TestRelayQuarantineCLI_Collision_IsListedAndDoctored(t *testing.T) {
 	row, ok := relayDoctorRow(t, dir)
 	require.True(t, ok, "doctor reports the skipped record")
 	require.False(t, row.Pass)
-	require.Contains(t, row.Fix, "mtix sync quarantine resolve --handle "+rows[0].Handle+" --recreate --reason")
+	// This peer has a relay and no hub and the skipped record is a root, so the
+	// fix offers accept and names a hub-connected peer, never --recreate.
+	require.Contains(t, row.Fix, "mtix sync quarantine resolve --handle "+rows[0].Handle+" --accept --reason")
+	require.NotContains(t, row.Fix, "--recreate --reason")
+	require.Contains(t, row.Fix, "hub-connected peer")
 
 	// The top-level doctor carries the same row, with its fix, in --json.
 	top, _, _ := cliIn(t, dir, "doctor", "--json")

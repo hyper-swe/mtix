@@ -57,7 +57,7 @@ func TestRelayCloneImport_NewestSnapshot_AdvancesPositionsAndClearsRetirement(t 
 	// Export two snapshots at fixed, distinct timestamps; selection depends
 	// on the newest valid name rather than directory enumeration or sleeps.
 	for i, title := range []string{"Older snapshot task", "Newest snapshot task"} {
-		require.NoError(t, runCreate(title, "", "", 3, "", "", "", "", ""))
+		require.NoError(t, runCreateAsHybridPeer(t, title))
 		_, err := bootstrap.ExportSnapshot(t.Context(), bootstrap.ExportRequest{
 			Store: app.store, RelayDir: dir, Project: "TEST", ExportedBy: diagnosticOther,
 			CreatedAt: time.Date(2026, 1, 1+i, 12, 0, 0, 0, time.UTC),

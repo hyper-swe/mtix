@@ -2754,6 +2754,13 @@ event already recreated (a republish skipped it again) is refused; accept it. La
 other peer sent for its own copy are separate records; settle each one
 (--accept after reading it). They are not remapped.
 
+--recreate of a skipped ROOT task is refused on a peer with a relay and no hub
+(roots need a hub), and the record stays open: use --accept there, then create
+the root again on a hub-connected peer. The author peer still holds its own
+original root, so once the new root arrives it holds both copies: close one with
+mtix cancel <id> --reason "duplicate of <other-id>". With no hub on any peer a
+root cannot be created at all.
+
 --accept records that you reviewed the record and keep it unapplied. Its content
 stays stored, and only in this project's store, so keep that store; read it with
 'mtix sync quarantine list --json' (the relay object holds the payload). Use it

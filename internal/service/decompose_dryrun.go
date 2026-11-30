@@ -22,7 +22,15 @@ type ProposedNode struct {
 	Priority    model.Priority  `json:"priority,omitempty"`
 	Labels      []string        `json:"labels,omitempty"`
 	IssueType   model.IssueType `json:"issue_type,omitempty"`
+	// Provisional is true when the child will be born with a uid-tailed id
+	// (a relay is attached, or the hub is unreachable). Its real id is minted
+	// on creation, so ID carries a placeholder segment (FR-21 §7).
+	Provisional bool `json:"provisional,omitempty"`
 }
+
+// provisionalPreviewSegment stands in for the uid segment a provisional child
+// receives when it is created; the dry run never mints a uid.
+const provisionalPreviewSegment = model.UIDSegmentMarker + "<new>"
 
 // DecomposeDryRun validates the decompose inputs and computes the proposed
 // child nodes without writing anything to the store. It performs all the
@@ -64,10 +72,16 @@ func (svc *NodeService) DecomposeDryRun(
 	}
 	nextSeq := len(existing) + 1
 
+	provisional := svc.provisionalUnder(parentID)
 	proposed := make([]ProposedNode, len(children))
 	for i, child := range children {
+		id := model.BuildID(parent.Project, parentID, nextSeq+i)
+		if provisional {
+			id = parentID + "." + provisionalPreviewSegment
+		}
 		proposed[i] = ProposedNode{
-			ID:          model.BuildID(parent.Project, parentID, nextSeq+i),
+			ID:          id,
+			Provisional: provisional,
 			ParentID:    parentID,
 			Title:       child.Title,
 			Description: child.Description,

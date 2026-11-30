@@ -93,12 +93,13 @@ func TestAppendRelayChecks_Unconfigured_IsHealthy(t *testing.T) {
 
 func TestAppendRelayChecks_AuthenticatedRelay_ReportsEveryCheck(t *testing.T) {
 	dir, _ := initDiagnosticRelay(t, true)
-	require.NoError(t, runCreate("Publishable task", "", "", 3, "", "", "", "", ""))
+	require.NoError(t, runCreateAsHybridPeer(t, "Publishable task"))
 	got := appendRelayChecks(t.Context(), DoctorReport{OverallPass: true})
 	require.True(t, got.OverallPass)
 	require.Equal(t, []DoctorCheck{
 		{Name: "relay reachable", Pass: true, Detail: dir},
 		{Name: "relay record", Pass: true, Detail: "relay diagnostic-relay, authenticated (experimental)"},
+		{Name: "relay provisional mode", Pass: true, Detail: relayModeRowDetail(false)},
 		{Name: "relay key", Pass: true, Detail: "key epoch 1 present, mode 0600"},
 		{Name: "relay publishing", Pass: true, Detail: "publishing"},
 		{Name: "relay peers", Pass: true, Detail: "1 peer(s), 0 retired"},

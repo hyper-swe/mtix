@@ -166,6 +166,44 @@ func TestRelayQuarantineResolver_Recreate_KeepsEveryFieldUnderANewIDAndExistingP
 	require.Equal(t, "2026-11-13T03:00:00Z", rows[0].ResolvedAt)
 }
 
+// TestRelayQuarantineResolver_RecreateRoot_RelayOnlyPeerRefusedHybridAllowed: a
+// skipped ROOT cannot be recreated on a peer with a relay and no hub. The
+// refusal is ErrInvalidInput, names the accept command for this row and a
+// hub-connected peer, writes nothing and leaves the row open; the same record
+// recreates on a hybrid peer, and a skipped child recreates on a relay-only
+// peer (FR-21 §7, ADR-003 Addendum C rule 1).
+func TestRelayQuarantineResolver_RecreateRoot_RelayOnlyPeerRefusedHybridAllowed(t *testing.T) {
+	res, st, nodes := newResolver(t)
+	ctx := context.Background()
+	rootH := relayRowFor(t, st, model.OpCreateNode, "", 4)
+	req := service.RelayResolveRequest{Handle: rootH, Mode: service.RelayResolveRecreate, Actor: "a", Reason: "r"}
+
+	nodes.SetTransports(fakeTransports{relay: true})
+	_, err := res.Resolve(ctx, req)
+	require.ErrorIs(t, err, model.ErrInvalidInput)
+	require.Contains(t, err.Error(), "mtix sync quarantine resolve --handle "+rootH+` --accept --reason`)
+	require.Contains(t, err.Error(), "hub-connected peer")
+	require.Contains(t, err.Error(), "the row stays open")
+	require.Contains(t, err.Error(), "cannot create a root task at all")
+	require.Contains(t, err.Error(), "holds both copies", "the author peer keeps its original root")
+	require.Contains(t, err.Error(), `mtix cancel <id> --reason "duplicate of <other-id>"`)
+	rows, _ := st.ListRelayQuarantine(ctx)
+	require.Equal(t, sqlite.RelayQuarantineOpen, rows[0].State)
+	_, getErr := st.GetNode(ctx, "PROJ-1")
+	require.ErrorIs(t, getErr, model.ErrNotFound, "the refusal created nothing")
+
+	nodes.SetTransports(fakeTransports{relay: true, hub: true})
+	out, err := res.Resolve(ctx, req)
+	require.NoError(t, err)
+	require.Equal(t, "PROJ-1", out.RecreatedAs)
+
+	nodes.SetTransports(fakeTransports{relay: true})
+	childH := relayRowSpec(t, st, relaySpec{op: model.OpCreateNode, nodeID: "PROJ-1.9", parent: "PROJ-1", rs: 5})
+	out, err = res.Resolve(ctx, service.RelayResolveRequest{Handle: childH, Mode: service.RelayResolveRecreate, Actor: "a", Reason: "r"})
+	require.NoError(t, err, "a skipped child recreates on a relay-only peer")
+	require.True(t, model.IsProvisional(out.RecreatedAs), out.RecreatedAs)
+}
+
 // TestRelayQuarantineResolver_Recreate_ParentIsAnotherSkippedRecord: the
 // payload's parent id is from the far peer's numbering. When that parent is
 // itself a skipped create of the same peer, a recreated parent supplies its new

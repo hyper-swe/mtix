@@ -55,6 +55,14 @@ type ImportReconcileOptions struct {
 	// wake time differ between the store and the file; without it a merge
 	// that finds one is refused, writing nothing (MTIX-95.31.13).
 	Workflow WorkflowResolution
+	// KeepProvisional keeps every incoming provisional id as it is: a task the
+	// relay carries is never settled or renumbered (ADR-003 Addendum C). It is
+	// set for a relay bootstrap or clone snapshot and for any import into a
+	// store with a relay attached (fail closed). An incoming provisional id
+	// that a different local task already holds is a conflict, never a
+	// renumber. Without it (hub-only and standalone imports) provisional ids
+	// settle into clean numbers, as before.
+	KeepProvisional bool
 }
 
 // ImportConflictKind classifies an import-boundary uid collision (audit F-3).
@@ -224,7 +232,7 @@ func (s *Store) ImportReconcile(
 	// Step 3b: plan deterministic renumbers for incoming provisional nodes
 	// so they settle into clean local numbers (ADR-003 §6). The plan
 	// rewrites the in-memory export; nothing is written to the store yet.
-	if err := s.planProvisionalRemaps(ctx, data, report, taken); err != nil {
+	if err := s.planProvisionalRemaps(ctx, data, opts, report, taken); err != nil {
 		return report, nil, err
 	}
 
@@ -333,13 +341,19 @@ func exportDuplicateUIDConflicts(data *ExportData) []ImportUIDConflict {
 // sequence (deterministic), so the same export reconciles to the same local
 // numbers. Each move is recorded in the uid-keyed remap. Nodes are processed
 // shallowest-first so a parent's clean path is in place before its children are
-// rebased onto it.
+// rebased onto it. With opts.KeepProvisional it renumbers nothing: a task the
+// relay carries keeps its id (ADR-003 Addendum C; the staged plan makes the
+// same decision in ImportPlan.planProvisionalRemaps).
 func (s *Store) planProvisionalRemaps(
 	ctx context.Context,
 	data *ExportData,
+	opts ImportReconcileOptions,
 	report *ImportReconcileReport,
 	taken map[string]map[int]bool,
 ) error {
+	if opts.KeepProvisional {
+		return nil
+	}
 	order := shallowestFirst(data, func(n *exportNode) bool { return model.IsProvisional(n.ID) })
 	// taken tracks sibling sequences already claimed under each parent during
 	// this plan (the local renumbers of a merge included, MTIX-95.31.4), so

@@ -79,7 +79,9 @@ func TestRelayReader_ExplainedTornSeal_Converges(t *testing.T) {
 	require.NoError(t, writeErr)
 	require.NoError(t, closeErr)
 
-	writer.run(t, "create", "after restart")
+	// A relay-only peer refuses root creates (MTIX-289.1.1), so the post-restart
+	// event is a child of the root made before the relay was attached.
+	writer.run(t, "create", "after restart", "--under", "FI-1")
 	writer.run(t, "sync", "relay", "tick")
 	assertExplainedSeal(t, segments, publisherID)
 	pass := reader.run(t, "sync", "relay", "tick")

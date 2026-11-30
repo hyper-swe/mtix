@@ -21,6 +21,22 @@ var ErrAheadMismatch = errors.New("adopt-ahead mismatch")
 // larger gap is not that crash and is refused unread.
 const MaxAheadRecords = 4096
 
+// AheadBound is the most records a medium may hold past the cursor and
+// still be adopted: the lower of MaxAheadRecords and the publisher's
+// batch limit (FR-21 §6.2a item 1, MTIX-301.9). One publish batch is the
+// most a §6.2 crash can leave unacknowledged, so a gap above the batch
+// limit is not that crash. A limit of zero or below fails closed to 1, so
+// an unset or invalid limit never widens the bound.
+func AheadBound(batchLimit int) uint64 {
+	if batchLimit <= 0 {
+		return 1
+	}
+	if uint64(batchLimit) > MaxAheadRecords {
+		return MaxAheadRecords
+	}
+	return uint64(batchLimit)
+}
+
 // adoptOrRefuse decides a same-epoch disagreement between the caller's
 // durable cursor and the medium (FR-21 §5.2 and §6.2).
 //
@@ -34,7 +50,7 @@ const MaxAheadRecords = 4096
 func (w *Writer) adoptOrRefuse(cfg WriterConfig, resumeRS uint64) error {
 	conflict := fmt.Errorf("%w: cursor expects rs %d, the medium continues at rs %d",
 		ErrPeerIDConflict, cfg.NextRS, resumeRS)
-	if cfg.AdoptAhead == nil || resumeRS < cfg.NextRS || resumeRS-cfg.NextRS > MaxAheadRecords {
+	if cfg.AdoptAhead == nil || resumeRS < cfg.NextRS || resumeRS-cfg.NextRS > AheadBound(cfg.BatchLimit) {
 		return conflict
 	}
 	ahead, err := w.recordsFrom(cfg, cfg.NextRS)

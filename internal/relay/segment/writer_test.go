@@ -20,6 +20,9 @@ func writerConfig(dir string) segment.WriterConfig {
 		Key:      testKey,
 		KeyEpoch: 1,
 		PubEpoch: 1,
+		// The widest adoption bound, so a test of another rule is not
+		// also a test of the batch limit (writer_ahead_bound_test.go).
+		BatchLimit: segment.MaxAheadRecords,
 	}
 }
 

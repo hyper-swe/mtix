@@ -27,8 +27,11 @@ func holdPublishLock(t *testing.T) {
 }
 
 func TestCheckRelayPublishing_LockHeldElsewhere_PassesWithBusyDetail(t *testing.T) {
-	initDiagnosticRelay(t, true)
+	// The root is created before the relay is attached: a relay-only
+	// store refuses a root create (MTIX-289.1.1).
+	initTestApp(t)
 	require.NoError(t, runCreate("Pending while locked", "", "", 3, "", "", "", "", ""))
+	attachDiagnosticRelay(t, true)
 	holdPublishLock(t)
 
 	pass, detail := checkRelayPublishing(t.Context())
@@ -41,8 +44,9 @@ func TestCheckRelayPublishing_LockHeldElsewhere_PassesWithBusyDetail(t *testing.
 }
 
 func TestRelayTick_LockHeldElsewhere_PrintsBusyAndExitsZero(t *testing.T) {
-	initDiagnosticRelay(t, true)
+	initTestApp(t)
 	require.NoError(t, runCreate("Pending while locked", "", "", 3, "", "", "", "", ""))
+	attachDiagnosticRelay(t, true)
 	holdPublishLock(t)
 
 	cmd := newRelayTickCmd()

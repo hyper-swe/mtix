@@ -50,7 +50,9 @@ func mediumEventIDs(t *testing.T, dir string) []string {
 // the cursor and they are exactly the journal's next events.
 func TestPublishPending_MediumAheadOfCursor_ResumesWithoutRepublishing(t *testing.T) {
 	for _, ahead := range []int{1, 2, 3, 4} {
-		for _, batch := range []int{0, 1} { // 1: the ahead run exceeds one tick's read
+		// 0 takes the default; ahead is the smallest limit that adopts the
+		// run (FR-21 §6.2a item 1: the gap is bounded by the batch limit).
+		for _, batch := range []int{0, ahead} {
 			t.Run(fmt.Sprintf("ahead_%d_batch_%d", ahead, batch), func(t *testing.T) {
 				fake, cfg := aheadRig(t)
 				fake.pos = sqlite.RelayPushPosition{Seq: int64(4 - ahead), PubEpoch: 1, NextRS: uint64(4 - ahead + 1)}

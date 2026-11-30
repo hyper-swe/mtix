@@ -163,6 +163,9 @@ func (p *ImportPlan) validateUIDs(ctx context.Context) error {
 	if err := p.classifyAgainstLocal(ctx); err != nil {
 		return err
 	}
+	if err := p.refuseHeldProvisional(ctx); err != nil {
+		return err
+	}
 	return p.rejectConflicts(ctx)
 }
 
@@ -236,6 +239,9 @@ func (p *ImportPlan) classifyOne(ctx context.Context, n *inNode) error {
 // planProvisionalRemaps does, recording each move in the remap list and the
 // new id, parent and number in plan_in.
 func (p *ImportPlan) planProvisionalRemaps(ctx context.Context) error {
+	if p.opts.KeepProvisional {
+		return nil // a task the relay carries keeps its id (ADR-003 Addendum C)
+	}
 	if _, err := p.q.ExecContext(ctx, planProvOrderSQL); err != nil {
 		return fmt.Errorf("order the provisional nodes: %w", err)
 	}

@@ -25,14 +25,41 @@ import (
 // working directory and returns stdout and stderr.
 func cliIn(t *testing.T, dir string, args ...string) (string, string, error) {
 	t.Helper()
+	return cliInWithHub(t, dir, cliHubDSN(args), args...)
+}
+
+// cliInWithHub is cliIn with the hub setting named by the caller: "" runs the
+// command as a relay-only peer, a DSN as a hybrid peer. Nothing connects to it.
+func cliInWithHub(t *testing.T, dir, hubDSN string, args ...string) (string, string, error) {
+	t.Helper()
 	child := exec.Command(os.Args[0], "-test.run=^TestHelperProcessMtixCLI$") //nolint:gosec // re-executes this test binary
 	child.Dir = dir
 	child.Env = append(hostguard.Environ(), "MTIX_TEST_HELPER_PROCESS=1",
-		"MTIX_TEST_HELPER_ARGV="+strings.Join(args, "\x1f"), "MTIX_SYNC_DSN=")
+		"MTIX_TEST_HELPER_ARGV="+strings.Join(args, "\x1f"), "MTIX_SYNC_DSN="+hubDSN)
 	var stdout, stderr bytes.Buffer
 	child.Stdout, child.Stderr = &stdout, &stderr
 	err := child.Run()
 	return stdout.String(), stderr.String(), err
+}
+
+// cliHubDSN returns the hub setting for one child command. A relay-only peer
+// refuses to create a root (ADR-003 Addendum C rule 1), and these fixtures
+// build root collisions, so two kinds of command run as a hybrid peer with a
+// hub DSN configured: `create` (it makes the roots) and `quarantine resolve
+// --recreate` (recreating a skipped root makes a root, which only a hybrid
+// peer may do). Every other command runs with no hub. A test of the
+// relay-only refusal of --recreate uses cliInWithHub with an empty DSN.
+// Nothing connects to the DSN.
+func cliHubDSN(args []string) string {
+	for _, a := range args {
+		if a == "--recreate" {
+			return relayTestHubDSN // recreating a skipped root makes a root
+		}
+	}
+	if len(args) > 0 && args[0] == "create" {
+		return relayTestHubDSN
+	}
+	return ""
 }
 
 func mustCLI(t *testing.T, dir string, args ...string) string {
@@ -465,6 +492,40 @@ func TestRelayClone_RecoveryAfterRecreatingTheSkippedTask_Completes(t *testing.T
 	oldList := mustCLI(t, oldDir, "list", "--json", "--all-projects", "--limit", "100000", "--fields", "uid")
 	assert.Empty(t, missingUIDs(t, oldList, newList), "the recreated task is in the new project")
 	assert.Contains(t, mustCLI(t, newDir, "list", "--json"), "Other peer work")
+}
+
+// TestRelayClone_RelayOnlyRecreateOfSkippedRoot_RefusedWithGuidanceRowStaysOpen
+// runs --recreate of a skipped ROOT as a relay-only peer (no hub DSN): it is
+// refused, the message and the doctor fix say to accept here and recreate the
+// root on a hub-connected peer (and what a deployment with no hub can do), the
+// row stays open, and accept then settles it. The hybrid peer's --recreate is
+// pinned by TestRelayClone_RecoveryAfterRecreatingTheSkippedTask_Completes.
+func TestRelayClone_RelayOnlyRecreateOfSkippedRoot_RefusedWithGuidanceRowStaysOpen(t *testing.T) {
+	oldDir := collidedProject(t)
+	rows := relayQuarantineRows(t, oldDir)
+	require.Len(t, rows, 1)
+	listBefore := mustCLI(t, oldDir, "list", "--json")
+
+	out, errOut, err := cliInWithHub(t, oldDir, "", "sync", "quarantine", "resolve",
+		"--handle", rows[0].Handle, "--recreate", "--reason", "try recreate")
+	require.Error(t, err, "a relay-only peer cannot recreate a root: %s", out)
+	for _, want := range []string{"creates a root task", "no hub", "--recreate is refused here", "stays open",
+		"mtix sync quarantine resolve --handle " + rows[0].Handle + " --accept --reason",
+		"hub-connected peer", "cannot create a root task at all", "holds both copies",
+		`mtix cancel <id> --reason "duplicate of <other-id>"`} {
+		assert.Contains(t, out+errOut, want)
+	}
+	assert.Equal(t, "open", relayQuarantineRows(t, oldDir)[0].Relay.State, "the refusal writes nothing")
+	assert.Equal(t, listBefore, mustCLI(t, oldDir, "list", "--json"), "no task was created")
+
+	row, ok := relayDoctorRow(t, oldDir)
+	require.True(t, ok)
+	assert.False(t, row.Pass)
+	assert.NotContains(t, row.Fix, "--recreate --reason", "doctor must not send a relay-only peer to --recreate a root")
+	assert.Contains(t, row.Fix, "hub-connected peer")
+
+	mustCLI(t, oldDir, "sync", "quarantine", "resolve", "--handle", rows[0].Handle, "--accept", "--reason", "recreate on the hub peer")
+	assert.Equal(t, "resolved", relayQuarantineRows(t, oldDir)[0].Relay.State)
 }
 
 // TestRelayClone_VerifyStepCoversEveryTaskInEveryProject builds a board of

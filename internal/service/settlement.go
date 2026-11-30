@@ -55,6 +55,14 @@ type SettlementService struct {
 	settler   sqlite.Settler
 	reachable func() bool
 	logger    *slog.Logger
+
+	// transports, when set, lets the drain stand down while a relay is attached.
+	transports TransportProbe
+}
+
+// SetTransports attaches the transport probe (FR-21 §7); wired once at setup.
+func (svc *SettlementService) SetTransports(p TransportProbe) {
+	svc.transports = p
 }
 
 // NewSettlementService creates a SettlementService (ADR-003 §4). A nil settler
@@ -108,6 +116,10 @@ func (svc *SettlementService) SettlePending(ctx context.Context) (settled, remai
 	if !svc.Enabled() {
 		return 0, 0, nil
 	}
+	// A store with a relay attached never settles (ADR-003 Addendum C rule 1).
+	if svc.transports != nil && svc.transports.RelayAttached() {
+		return 0, 0, nil
+	}
 
 	pending, err := svc.store.PendingSettlements(ctx)
 	if err != nil {
@@ -127,6 +139,9 @@ func (svc *SettlementService) SettlePending(ctx context.Context) (settled, remai
 				"event", "settlement_deferred_hub_unreachable",
 				"settled", settled, "remaining", remaining)
 			return settled, remaining, nil
+		case errors.Is(settleErr, sqlite.ErrRelayCarried):
+			// Relay-carried: never settled (ADR-003 Addendum C); not a failure.
+			remaining++
 		case errors.Is(settleErr, sqlite.ErrAncestorUnsettled):
 			// Not ready this pass; becomes ready once its ancestor settles.
 			remaining++

@@ -37,20 +37,28 @@ import (
 // sequence number, which keeps IsProvisional shape-only (ADR-003 §4, §8).
 const UIDSegmentMarker = "u"
 
-// uidSegmentHexLen is the number of leading hyphenless-hex digits kept in the
+// uidSegmentHexLen is the number of TRAILING hyphenless-hex digits kept in the
 // short display segment. The full uid is stored separately (ADR-003 §13); the
-// segment is display-only, so it is intentionally a lossy, short prefix. 12 hex
-// digits (48 bits) is ample to keep collisions cosmetic within a single
-// project's unsettled-node set while staying short and not leaking the full
-// UUIDv7 timestamp (ADR-003 §14/F-6).
+// segment is display-only and lossy. The uid is a UUIDv7, whose leading 48 bits
+// are a millisecond timestamp: every uid minted in the same millisecond shares
+// them, and they leak the creation time (ADR-003 §14/F-6). The trailing 12 hex
+// digits (48 bits, all inside the 62-bit rand_b field, none of them version,
+// variant or timestamp bits) are random, so they neither collide for creates in
+// the same millisecond nor leak the clock. Two peers that mint a provisional id
+// under one parent in the same millisecond collide with probability 2^-48
+// (about 3.6e-15) per pair; among n unsettled siblings the birthday bound is
+// about n^2 / 2^49, which is negligible at any realistic n. A collision is
+// still caught, not silent: the id is a primary key, so it is refused at
+// insert or at ingest rather than merged.
 const uidSegmentHexLen = 12
 
 // RenderUIDSegment renders a full node uid (a create_node event_id, ADR-003 §2)
 // into its short, hyphenless, marker-prefixed display segment for use in a
 // provisional display_path (ADR-003 §4, §13). The result is deterministic and
-// guaranteed non-numeric. The full uid must be stored; this segment is display
-// only and is intentionally lossy (resolve a segment back to a full uid via the
-// store during the claim flow, ADR-003 §5).
+// guaranteed non-numeric. The segment is the uid's trailing random hex digits
+// (see uidSegmentHexLen), never its timestamp prefix. The full uid must be
+// stored; this segment is display only and is intentionally lossy (resolve a
+// segment back to a full uid via the store by exact display path, ADR-003 §5).
 //
 // Returns ErrInvalidInput if uid is not a valid UUID.
 func RenderUIDSegment(uid string) (string, error) {
@@ -59,7 +67,7 @@ func RenderUIDSegment(uid string) (string, error) {
 		return "", fmt.Errorf("invalid node uid %q: %w", uid, ErrInvalidInput)
 	}
 	hyphenless := strings.ReplaceAll(parsed.String(), "-", "")
-	return UIDSegmentMarker + hyphenless[:uidSegmentHexLen], nil
+	return UIDSegmentMarker + hyphenless[len(hyphenless)-uidSegmentHexLen:], nil
 }
 
 // IsUIDSegment reports whether a single dot-segment is a well-formed uid-bearing
@@ -182,6 +190,11 @@ func ValidateNodeID(id string) error {
 // such a prefix, and refusing them would stop those projects from syncing.
 // Every other rule is the local one: ASCII only, a numeric root, and
 // numeric or uid child segments with no empty segment.
+//
+// A child id minted by a relay-attached peer (a provisional, uid-tailed id,
+// FR-21 §7, ADR-003 Addendum C) is accepted here, and by the v0.5.4-beta
+// reader's ValidateNodeID, which has the same grammar (pinned by
+// TestValidateSyncNodeID_V054ProvisionalChild_Accepted).
 //
 // Returns ErrInvalidInput describing the first violation.
 func ValidateSyncNodeID(id string) error {

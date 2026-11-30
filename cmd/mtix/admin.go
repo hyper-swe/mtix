@@ -322,6 +322,9 @@ func importOptions(ctx context.Context, mode sqlite.ImportMode, f importFlags) s
 		ForceRename: f.forceRename,
 		Confirm:     f.confirm,
 		Workflow:    workflowResolution(f),
+		// A relay-attached store never renumbers a task the relay carries
+		// (ADR-003 Addendum C rule 1); an unreadable setting counts as attached.
+		KeepProvisional: relayAttachedFrom(relayDirChecked()),
 	}
 	opts.HoldPush = holdPushForAdoption
 	if mode == sqlite.ImportModeMerge && app.syncSvc != nil && app.mtixDir != "" {

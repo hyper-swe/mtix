@@ -32,12 +32,15 @@ func appendRelayQuarantineCheck(ctx context.Context, r DoctorReport, st *sqlite.
 	if len(rows) == 0 {
 		return r
 	}
-	check := relayQuarantineCheck(rows)
+	probe := relayTransportProbe{}
+	check := relayQuarantineCheck(rows, probe.RelayAttached() && !probe.HubConfigured())
 	return appendDoctorCheck(r, check)
 }
 
-// relayQuarantineCheck builds the row from the stored relay rows.
-func relayQuarantineCheck(rows []sqlite.RelayQuarantineRow) DoctorCheck {
+// relayQuarantineCheck builds the row from the stored relay rows. relayOnly is
+// true on a peer with a relay and no hub, which cannot recreate a skipped root
+// (FR-21 §7), so its fix for such a row offers accept only.
+func relayQuarantineCheck(rows []sqlite.RelayQuarantineRow, relayOnly bool) DoctorCheck {
 	keys := make([]string, len(rows))
 	for i, r := range rows {
 		keys[i] = service.RelayQuarantineKeyString(r.RelayQuarantineKey)
@@ -67,7 +70,7 @@ func relayQuarantineCheck(rows []sqlite.RelayQuarantineRow) DoctorCheck {
 		Detail: fmt.Sprintf("%d relay record(s) from authenticated peers were skipped at ingest and are not applied: %s. "+
 			"Read them with: %s --json (the relay object holds the payload)", countOpenRelay(rows),
 			strings.Join(open, "; "), quarantineInspectCmd),
-		Fix: relayResolveFix(first, firstHandle),
+		Fix: relayResolveFix(first, firstHandle, relayOnly),
 	}
 }
 
@@ -84,11 +87,16 @@ func countOpenRelay(rows []sqlite.RelayQuarantineRow) int {
 // relayResolveFix is the exact command for one open row. Neither verb is the
 // default: --accept keeps the record unapplied (the author peer still holds the
 // task) and --recreate, for a skipped create_node only, adds a copy that syncs to
-// every peer including the author (MTIX-268).
-func relayResolveFix(r *sqlite.RelayQuarantineRow, handle string) string {
+// every peer including the author (MTIX-268). A skipped ROOT creation on a peer
+// with a relay and no hub cannot be recreated there (roots need a hub), so that
+// case offers accept only and says where the root must be recreated (FR-21 §7).
+func relayResolveFix(r *sqlite.RelayQuarantineRow, handle string, relayOnly bool) string {
 	accept := fmt.Sprintf(`mtix sync quarantine resolve --handle %s --accept --reason "<why>"`, handle)
 	if r.OpType != string(model.OpCreateNode) {
 		return accept + " (keeps it unapplied, stored only in this project); repeat for each open row"
+	}
+	if relayOnly && service.RelayRecordIsRootCreate(*r) {
+		return service.RelayRootRecreateAdvice(accept) + "; repeat for each open row"
 	}
 	return fmt.Sprintf(`either %s (keeps it unapplied, stored only in this project; use when the author peer still holds the task) `+
 		`or mtix sync quarantine resolve --handle %s --recreate --reason "<why>" (adds a copy of the task here that syncs to every peer, `+

@@ -134,6 +134,9 @@ func (r *RelayQuarantineResolver) recreate(ctx context.Context, row sqlite.Relay
 	if err != nil {
 		return "", err
 	}
+	if refuseErr := r.refuseRelayOnlyRoot(row, req, rows); refuseErr != nil {
+		return "", refuseErr
+	}
 	node, err := r.nodes.CreateNodeInTx(ctx, req, func(ctx context.Context, tx *sql.Tx, n *model.Node) error {
 		if repeatErr := refuseRepeatedRecreate(ctx, tx, row, rows); repeatErr != nil {
 			return repeatErr

@@ -81,15 +81,16 @@ func (s *Store) prepareWrite(ctx context.Context, data *ExportData, opts ImportR
 
 // requireConfirmation returns ErrImportConfirmationRequired, before
 // anything is written, when the planned import renumbers without confirm:
-// a local task (MTIX-95.31.4), or an incoming provisional node while the
-// store holds nodes (ADR-003 §6).
+// a local task (MTIX-95.31.4), an adoption that may overwrite a task with
+// another (a same-second batch, swapSuspect, MTIX-95.31.19.15), or an
+// incoming provisional node while the store holds nodes (ADR-003 §6).
 func (s *Store) requireConfirmation(ctx context.Context, report *ImportReconcileReport, confirm bool) error {
 	if confirm {
 		return nil
 	}
-	if n := len(report.LocalRenumbers); n > 0 {
-		return fmt.Errorf("%d local node(s) would be renumbered because the file holds a different task under "+
-			"their id; review the report and re-run with confirmation: %w", n, ErrImportConfirmationRequired)
+	// MTIX-95.31.4, MTIX-95.31.19.15: a merge holding both names both.
+	if err := refuseUnconfirmed(len(report.LocalRenumbers), sameSecondPairs(report.UIDAdoptions)); err != nil {
+		return err
 	}
 	if len(report.Remaps) == 0 {
 		return nil

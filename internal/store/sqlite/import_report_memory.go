@@ -68,7 +68,8 @@ func (r *ImportReconcileReport) eachRow(sec reportSection, fn func(reportRow) er
 		return remapRows(r.Moved, fn)
 	case secAdoption:
 		for _, a := range r.UIDAdoptions {
-			if err := fn(reportRow{c: [5]string{a.ID, a.LocalUID, a.FileUID, a.LocalTitle, a.FileTitle}}); err != nil {
+			if err := fn(reportRow{c: [5]string{a.ID, a.LocalUID, a.FileUID, a.LocalTitle, a.FileTitle},
+				n: boolInt(a.SameSecond)}); err != nil { // n: swapSuspect flagged it (MTIX-95.31.19.15)
 				return err
 			}
 		}

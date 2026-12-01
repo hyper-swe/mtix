@@ -329,6 +329,17 @@ them:
   uid to compare", with both titles. With the same title the two are one
   task.
 
+A merge import that adopts another `uid` and another title for two or more
+tasks of one parent created in the same second asks for `--confirm`
+(MTIX-95.31.19.15): the clones may have numbered those siblings
+differently, so adopting would overwrite one task with another. The
+refusal names each pair with both titles, writes nothing, and says to copy
+the local task first; `uid_adoptions` marks such an adoption with
+`same_second`. A batch both clones hold under the same ids and titles is
+adopted with a warning for each task, and the automatic import's refusal
+says "created in the same second as another task the file holds under
+another uid" for a listed task of such a batch.
+
 A non-empty field value that the file leaves empty or leaves out (an empty
 string, list or object, `null`, or, for `labels` and `metadata`, the text
 `[]`, `{}` or `null`) is a loss unless the file's copy of the node is

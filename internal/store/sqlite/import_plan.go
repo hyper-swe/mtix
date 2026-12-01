@@ -32,7 +32,10 @@ type planQuerier interface {
 // the id, uid, parent and number the reconcile rewrites them to (f_*), plan_local
 // the local nodes with the id they end at, plan_taken the numbers the plan took,
 // plan_rebase the renumbered provisional ids, plan_order the order they are
-// renumbered in, and plan_remap the pairs of the remap file.
+// renumbered in, plan_remap the pairs of the remap file, plan_batch how many
+// uid adoptions each same-second batch counts and plan_suspect the adoptions
+// that sit in a batch, with whether their titles differ, by their place in
+// the report (swapSuspect, MTIX-95.31.19.15).
 const planSchemaSQL = `
 CREATE TABLE plan_rows (sec INTEGER NOT NULL, ord INTEGER NOT NULL, c1 TEXT NOT NULL, c2 TEXT NOT NULL,
 	c3 TEXT NOT NULL, c4 TEXT NOT NULL, c5 TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (sec, ord)) WITHOUT ROWID;
@@ -57,7 +60,9 @@ CREATE TABLE plan_hint (k TEXT PRIMARY KEY, next INTEGER NOT NULL) WITHOUT ROWID
 CREATE TABLE plan_rebase (old TEXT PRIMARY KEY, new TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE plan_order (pos INTEGER PRIMARY KEY, ord INTEGER NOT NULL);
 CREATE TABLE plan_remap (k INTEGER PRIMARY KEY, uid TEXT NOT NULL, path TEXT NOT NULL);
-CREATE INDEX plan_remap_uid ON plan_remap (uid, k);`
+CREATE INDEX plan_remap_uid ON plan_remap (uid, k);
+CREATE TABLE plan_batch (k TEXT PRIMARY KEY, n INTEGER NOT NULL) WITHOUT ROWID;
+CREATE TABLE plan_suspect (ord INTEGER PRIMARY KEY, k TEXT NOT NULL, differs INTEGER NOT NULL);`
 
 // ImportPlan is the reconciliation of a staged export against the store, kept
 // in the staging database (see PlanImportStaged). It is a ReportSource. It is

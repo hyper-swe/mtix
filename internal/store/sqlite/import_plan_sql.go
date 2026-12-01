@@ -165,6 +165,24 @@ const (
 	planRemapFillSQL = `INSERT INTO plan_remap (uid, path)
 		SELECT c1, c3 FROM plan_rows WHERE sec = ? AND (? OR n = 0) ORDER BY ord`
 
+	// One more uid adoption in a same-second batch (MTIX-95.31.19.15; primary key).
+	planBatchNoteSQL = `INSERT INTO plan_batch (k, n) VALUES (?, 1) ON CONFLICT (k) DO UPDATE SET n = n + 1`
+
+	// An adoption in a same-second batch, by its place in the report, the batch
+	// it belongs to and whether its two titles differ (primary key).
+	planSuspectAddSQL = `INSERT INTO plan_suspect (ord, k, differs) VALUES (?, ?, ?)`
+
+	// A page of those adoptions after place ord, each with whether its titles
+	// differ and the number of adoptions its batch counts, none when no adoption
+	// of the batch has another title (primary key of plan_suspect, then of
+	// plan_batch).
+	planSuspectPageSQL = `SELECT s.ord, s.differs, COALESCE(b.n, 0) FROM plan_suspect s
+		LEFT JOIN plan_batch b ON b.k = s.k
+		WHERE s.ord > ? ORDER BY s.ord LIMIT ?`
+
+	// Flag a report row of the adoptions as one swapSuspect names (primary key).
+	planFlagSwapSQL = `UPDATE plan_rows SET n = 1 WHERE sec = ? AND ord = ?`
+
 	// The local uids a merge gave up map to the id their task keeps
 	// (MTIX-95.31.6; primary key prefix).
 	planRemapAdoptSQL = `INSERT INTO plan_remap (uid, path)

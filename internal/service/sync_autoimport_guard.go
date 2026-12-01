@@ -296,6 +296,9 @@ func refusalMessage(projectRoot, cause string, losses []sqlite.NodeLoss, recover
 		if len(upgradeMatched) > 0 {
 			b.WriteString(sameTaskAtUpgradeNote(upgradeMatched))
 		}
+		if swaps := sameSecondSwaps(losses); len(swaps) > 0 { // MTIX-95.31.19.15
+			b.WriteString(sameSecondNote(swaps))
+		}
 		if ids := differentTitleNoUID(losses); len(ids) > 0 { // MTIX-95.31.9
 			b.WriteString(differentTitleNoUIDNote(ids))
 		}
@@ -434,8 +437,7 @@ func describeLoss(l *sqlite.NodeLoss) string {
 			"(local %q, file %q)", l.LocalTitle, l.FileTitle))
 	}
 	if l.SameTaskAtUpgrade {
-		parts = append(parts, fmt.Sprintf("treated as the same task (uid assigned at upgrade) (local %q, file %q)",
-			l.LocalTitle, l.FileTitle))
+		parts = append(parts, upgradeLossText(l)) // MTIX-95.31.6, MTIX-95.31.19.15
 	}
 	if n := len(l.Annotations); n > 0 {
 		parts = append(parts, fmt.Sprintf("%s (%s)", plural(n, "annotation", "annotations"),
@@ -485,6 +487,7 @@ func (s *SyncService) noticeImported(ctx context.Context, mtixDir string, diff *
 		"mtix: imported the changed .mtix/tasks.json: nodes %d added, %d updated, %d removed; "+
 			"dependencies %d added, %d removed (local database backed up to %s)\n",
 		len(diff.Added), len(diff.Updated), len(diff.Removed), len(diff.DepsAdded), len(diff.DepsRemoved), shown)
+	s.noticeSameSecondAdopted(diff) // MTIX-95.31.19.15: one line per task whose uid the import took
 	// MTIX-112.17.16.16: an import writes no sync event, so tasks it only added
 	// on a store that syncs stay local only unless their author pushed them.
 	if listed, onlyAdded := s.localOnlyAdded(ctx, diff, assumeSynced); onlyAdded {

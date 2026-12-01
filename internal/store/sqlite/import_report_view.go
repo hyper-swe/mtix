@@ -204,8 +204,9 @@ func writeAdoptionSection(ew *errWriter, v reportView) error {
 		return nil
 	}
 	fmt.Fprintf(ew, "  uids adopted from the file (the same task under another uid): %d\n", n)
-	titlesDiffer := false
+	titlesDiffer, swapped := false, 0
 	err := v.eachRow(secAdoption, func(r reportRow) error {
+		swapped += r.n // 1 when swapSuspect flagged the row (MTIX-95.31.19.15)
 		local := r.c[1]
 		if local == "" {
 			local = "(new)" // the merge gave the task a backfill uid first (stampMissingUIDs)
@@ -216,6 +217,11 @@ func writeAdoptionSection(ew *errWriter, v reportView) error {
 	})
 	if err != nil {
 		return err
+	}
+	if swapped > 0 {
+		fmt.Fprintf(ew, "  %d of the tasks above were created in the same second as another task whose uid also differs "+
+			"and carry another title in the file: each may be a swapped numbering, not the same task, so the merge "+
+			"asks for --confirm first; copy any local task you want to keep (mtix show <id>, then mtix create)\n", swapped)
 	}
 	if titlesDiffer {
 		ew.WriteString("  a task above whose titles differ may be two different tasks created in the same second " +

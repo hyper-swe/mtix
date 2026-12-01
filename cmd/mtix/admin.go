@@ -223,7 +223,10 @@ func newImportCmd() *cobra.Command {
 		"Recovery only (MTIX-26.5): replace the file's checksum with one computed over its current content, accepting hand-reconstructed exports")
 	cmd.Flags().BoolVar(&f.confirm, "confirm", false,
 		"Confirm renumbering in a non-empty live store (ADR-003 \u00a76): incoming provisional nodes, and local tasks "+
-			"whose id the file gives to a different task; without it such an import is reported but not applied. "+
+			"whose id the file gives to a different task; and a merge that adopts, for two or more tasks of one parent "+
+			"created in the same second, another uid and another title (the clones may have numbered the siblings "+
+			"differently: the refusal names each pair, copy a local task you want to keep first); without it such an "+
+			"import is reported but not applied. "+
 			"A relay-attached store or a relay clone keeps provisional ids; an incoming id that a different local task already holds is refused as a uid conflict "+
 			"with nothing imported, so do not retry, keep the store and escalate, because the id is uid-tailed and a holder usually means a corrupt or crafted file or an earlier import with --force-rename.")
 	cmd.Flags().BoolVar(&f.forceRename, "force-rename", false,

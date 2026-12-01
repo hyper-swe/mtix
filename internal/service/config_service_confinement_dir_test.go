@@ -99,9 +99,12 @@ func TestWriteFileAtomic_PathBoundaryCases(t *testing.T) {
 			require.NoError(t, os.Mkdir(filepath.Join(mtixDir, "sub"), 0o755))
 			require.NoError(t, os.Symlink("sub", cfg))
 		}, true},
-		{"name beginning with two dots inside the directory", func(t *testing.T, cfg, mtixDir, _ string) {
-			require.NoError(t, os.WriteFile(filepath.Join(mtixDir, "..data.yaml"), []byte("old"), 0o600))
-			require.NoError(t, os.Symlink("..data.yaml", cfg))
+		{"config directory named with two leading dots inside the project", func(t *testing.T, cfg, mtixDir, _ string) {
+			dots := filepath.Join(filepath.Dir(mtixDir), "..state")
+			require.NoError(t, os.Mkdir(dots, 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(dots, "config.yaml"), []byte("old"), 0o600))
+			require.NoError(t, os.Remove(mtixDir))
+			require.NoError(t, os.Symlink("..state", mtixDir))
 		}, false},
 		{"resolution loop", func(t *testing.T, cfg, mtixDir, _ string) {
 			require.NoError(t, os.Symlink("b.yaml", filepath.Join(mtixDir, "a.yaml")))
@@ -131,6 +134,9 @@ func TestWriteFileAtomic_PathBoundaryCases(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
+			got, readErr := os.ReadFile(filepath.Join(root, "..state", "config.yaml")) //nolint:gosec // test path
+			require.NoError(t, readErr)
+			require.Equal(t, "replaced", string(got), "the write lands in the linked directory")
 		})
 	}
 }

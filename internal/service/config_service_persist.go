@@ -20,9 +20,10 @@ import (
 // link target is replaced, the link is kept) and refuses one that leaves it,
 // and syncs the file and its directory before and after the rename.
 func writeFileAtomic(path string, data []byte) error {
-	path, err := store.ResolveConfigPath(path)
+	given := path
+	path, err := store.ResolveConfigPath(given)
 	if err != nil {
-		return err
+		return fmt.Errorf("write config: resolve path %s: %w", given, err)
 	}
 	mode := os.FileMode(0o644)
 	if info, statErr := os.Stat(path); statErr == nil {

@@ -4,7 +4,9 @@
 package service
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -56,7 +58,7 @@ func NewConfigService(configPath string) (*ConfigService, error) {
 	// Load from file if it exists.
 	if configPath != "" {
 		if err := cs.loadFromFile(configPath); err != nil {
-			if !os.IsNotExist(err) {
+			if !errors.Is(err, fs.ErrNotExist) {
 				return nil, fmt.Errorf("load config: %w", err)
 			}
 		} else {
@@ -266,13 +268,14 @@ func (cs *ConfigService) InitConfig(rootDir, prefix string) error {
 // loadFromFile parses a simple YAML config file.
 // Uses a minimal parser since viper import is deferred to CLI layer.
 func (cs *ConfigService) loadFromFile(path string) error {
-	path, err := store.ResolveConfigPath(path)
+	given := path
+	path, err := store.ResolveConfigPath(given)
 	if err != nil {
-		return err
+		return fmt.Errorf("load config %s: %w", given, err)
 	}
 	data, err := os.ReadFile(path) //nolint:gosec // path resolved and confined to the config directory
 	if err != nil {
-		return err
+		return fmt.Errorf("read config %s: %w", path, err)
 	}
 
 	// Simple YAML parser for flat and one-level nested keys.

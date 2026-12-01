@@ -57,10 +57,22 @@ func TestResolveConfigPath_Table(t *testing.T) {
 		{"regular file resolves to itself", func(t *testing.T, l layout) {
 			require.NoError(t, os.WriteFile(l.cfg(), []byte("x"), 0o600))
 		}, "proj/.mtix/config.yaml", false},
-		{"entry link inside the directory resolves to its target", func(t *testing.T, l layout) {
+		{"entry link to a differently named file in the directory is refused", func(t *testing.T, l layout) {
 			require.NoError(t, os.WriteFile(filepath.Join(l.dir, "real.yaml"), []byte("x"), 0o600))
 			require.NoError(t, os.Symlink("real.yaml", l.cfg()))
-		}, "proj/.mtix/real.yaml", false},
+		}, "", true},
+		{"entry link to a sibling board export is refused", func(t *testing.T, l layout) {
+			require.NoError(t, os.WriteFile(filepath.Join(l.dir, "tasks.json"), []byte("x"), 0o600))
+			require.NoError(t, os.Symlink("tasks.json", l.cfg()))
+		}, "", true},
+		{"entry link to a sibling credential file is refused", func(t *testing.T, l layout) {
+			require.NoError(t, os.WriteFile(filepath.Join(l.dir, "secrets"), []byte("x"), 0o600))
+			require.NoError(t, os.Symlink("secrets", l.cfg()))
+		}, "", true},
+		{"entry link to a sibling with a similar name is refused", func(t *testing.T, l layout) {
+			require.NoError(t, os.WriteFile(filepath.Join(l.dir, "config.yml"), []byte("x"), 0o600))
+			require.NoError(t, os.Symlink("config.yml", l.cfg()))
+		}, "", true},
 		{"entry resolving outside is refused", func(t *testing.T, l layout) {
 			f := filepath.Join(l.outside, "f")
 			require.NoError(t, os.WriteFile(f, []byte("x"), 0o600))
@@ -69,6 +81,21 @@ func TestResolveConfigPath_Table(t *testing.T) {
 		{"entry resolving to a directory is refused", func(t *testing.T, l layout) {
 			require.NoError(t, os.Mkdir(filepath.Join(l.dir, "sub"), 0o755))
 			require.NoError(t, os.Symlink("sub", l.cfg()))
+		}, "", true},
+		{"entry resolving to a file under a subdirectory is refused", func(t *testing.T, l layout) {
+			require.NoError(t, os.MkdirAll(filepath.Join(l.dir, "data"), 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(l.dir, "data", "board.db"), []byte("x"), 0o600))
+			require.NoError(t, os.Symlink(filepath.Join("data", "board.db"), l.cfg()))
+		}, "", true},
+		{"entry resolving to a file under the project root is refused", func(t *testing.T, l layout) {
+			require.NoError(t, os.WriteFile(filepath.Join(l.proj, "other.yaml"), []byte("x"), 0o600))
+			require.NoError(t, os.Symlink(filepath.Join("..", "other.yaml"), l.cfg()))
+		}, "", true},
+		{"entry link chain ending in a subdirectory is refused", func(t *testing.T, l layout) {
+			require.NoError(t, os.MkdirAll(filepath.Join(l.dir, "data"), 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(l.dir, "data", "f"), []byte("x"), 0o600))
+			require.NoError(t, os.Symlink(filepath.Join("data", "f"), filepath.Join(l.dir, "hop.yaml")))
+			require.NoError(t, os.Symlink("hop.yaml", l.cfg()))
 		}, "", true},
 		{"looping entry is refused", func(t *testing.T, l layout) {
 			require.NoError(t, os.Symlink("config.yaml", l.cfg()))
@@ -92,10 +119,47 @@ func TestResolveConfigPath_Table(t *testing.T) {
 		{"looping config directory is refused", func(t *testing.T, l layout) {
 			l.replaceDirWithLink(t, ".mtix")
 		}, "", true},
-		{"name beginning with two dots inside the directory is allowed", func(t *testing.T, l layout) {
+		{"config directory linked into the repository metadata directory is refused", func(t *testing.T, l layout) {
+			git := filepath.Join(l.proj, ".git")
+			require.NoError(t, os.Mkdir(git, 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(git, "config.yaml"), []byte("x"), 0o600))
+			l.replaceDirWithLink(t, git)
+		}, "", true},
+		{"config directory linked below the repository metadata directory is refused", func(t *testing.T, l layout) {
+			sub := filepath.Join(l.proj, ".git", "hooks")
+			require.NoError(t, os.MkdirAll(sub, 0o755))
+			l.replaceDirWithLink(t, sub)
+		}, "", true},
+		{"config directory linked to the project root with the entry linked to another root file is refused", func(t *testing.T, l layout) {
+			require.NoError(t, os.WriteFile(filepath.Join(l.proj, "Makefile"), []byte("x"), 0o600))
+			l.replaceDirWithLink(t, l.proj)
+			require.NoError(t, os.Symlink("Makefile", filepath.Join(l.proj, "config.yaml")))
+		}, "", true},
+		{"config directory linked to the project root with the entry linked to the repository config is refused", func(t *testing.T, l layout) {
+			require.NoError(t, os.MkdirAll(filepath.Join(l.proj, ".git"), 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(l.proj, ".git", "config"), []byte("x"), 0o600))
+			l.replaceDirWithLink(t, l.proj)
+			require.NoError(t, os.Symlink(filepath.Join(".git", "config"), filepath.Join(l.proj, "config.yaml")))
+		}, "", true},
+		{"config directory linked to a project directory named with two leading dots is allowed", func(t *testing.T, l layout) {
+			dots := filepath.Join(l.proj, "..state")
+			require.NoError(t, os.Mkdir(dots, 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(dots, "config.yaml"), []byte("x"), 0o600))
+			l.replaceDirWithLink(t, dots)
+		}, "proj/..state/config.yaml", false},
+		{"config directory linked to a project directory whose name only starts like a metadata name is allowed", func(t *testing.T, l layout) {
+			near := filepath.Join(l.proj, ".github")
+			require.NoError(t, os.Mkdir(near, 0o755))
+			require.NoError(t, os.MkdirAll(filepath.Join(l.proj, ".git"), 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(near, "config.yaml"), []byte("x"), 0o600))
+			l.replaceDirWithLink(t, near)
+		}, "proj/.github/config.yaml", false},
+		{"name beginning with two dots as a plain file is allowed", func(t *testing.T, l layout) {
 			require.NoError(t, os.WriteFile(filepath.Join(l.dir, "..data.yaml"), []byte("x"), 0o600))
-			require.NoError(t, os.Symlink("..data.yaml", l.cfg()))
-		}, "proj/.mtix/..data.yaml", false},
+			got, err := store.ResolveConfigPath(filepath.Join(l.dir, "..data.yaml"))
+			require.NoError(t, err)
+			require.Equal(t, filepath.Join(l.dir, "..data.yaml"), got)
+		}, "", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -117,6 +181,26 @@ func TestResolveConfigPath_Table(t *testing.T) {
 			require.Equal(t, filepath.Join(l.tmp, filepath.FromSlash(tt.want)), got)
 		})
 	}
+}
+
+// TestResolveConfigPath_DirLinkedToMetadataDirByOtherCase_Refused: the
+// metadata directory is recognised by file identity, so a link spelled with a
+// different case is refused where the filesystem folds case.
+func TestResolveConfigPath_DirLinkedToMetadataDirByOtherCase_Refused(t *testing.T) {
+	l := newLayout(t)
+	git := filepath.Join(l.proj, ".git")
+	require.NoError(t, os.Mkdir(git, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(git, "config.yaml"), []byte("x"), 0o600))
+	other := filepath.Join(l.proj, ".GIT")
+	if _, err := os.Stat(other); err != nil {
+		t.Skip("the filesystem is case-sensitive: a differently cased name is a different directory")
+	}
+	l.replaceDirWithLink(t, other)
+
+	got, err := store.ResolveConfigPath(l.cfg())
+
+	require.ErrorIs(t, err, model.ErrInvalidInput)
+	require.Empty(t, got)
 }
 
 func TestResolveConfigPath_RelativePath_IsMadeAbsolute(t *testing.T) {

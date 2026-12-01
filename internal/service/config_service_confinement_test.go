@@ -129,11 +129,15 @@ func TestConfigService_InitConfigOverLinkToOutside_RefusedAndUntouched(t *testin
 	requireOutsideUntouched(t, outsideDir, target, "keep")
 }
 
-func TestConfigService_LinkInsideMtixDir_StillLoadsAndSaves(t *testing.T) {
+func TestConfigService_ConfigDirLinkedInsideProject_StillLoadsAndSaves(t *testing.T) {
 	cfg, mtixDir, _ := confinementFixture(t)
-	realPath := filepath.Join(mtixDir, "real.yaml")
+	root := filepath.Dir(mtixDir)
+	state := filepath.Join(root, "state")
+	require.NoError(t, os.Mkdir(state, 0o755))
+	realPath := filepath.Join(state, "config.yaml")
 	require.NoError(t, os.WriteFile(realPath, []byte("prefix: ABC\n"), 0o600))
-	require.NoError(t, os.Symlink("real.yaml", cfg))
+	require.NoError(t, os.Remove(mtixDir))
+	require.NoError(t, os.Symlink(state, mtixDir))
 
 	cs, err := NewConfigService(cfg)
 	require.NoError(t, err)

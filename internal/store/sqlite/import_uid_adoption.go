@@ -30,10 +30,16 @@ type ImportUIDAdoption struct {
 	LocalTitle string `json:"local_title"`
 	// FileTitle is the title of the file's copy.
 	FileTitle string `json:"file_title"`
+	// SameSecond is true when the two titles differ and another task under
+	// the same parent, created in the same second, also holds another uid
+	// and another title in the file: the clones may have numbered the
+	// siblings differently, so adopting overwrites one task with another,
+	// and a merge needs confirmation for it (MTIX-95.31.19.15, swapSuspect).
+	SameSecond bool `json:"same_second,omitempty"`
 }
 
 // localIdentity is what the adoption plan reads of one local node.
-type localIdentity struct{ id, uid, title string }
+type localIdentity struct{ id, uid, title, project, createdAt string }
 
 // planUIDAdoptions records in report.UIDAdoptions every local task a merge
 // import will give the file's uid (MTIX-95.31.6, FR-7.8), as the merge
@@ -52,20 +58,10 @@ func (s *Store) planUIDAdoptions(ctx context.Context, data *ExportData, mode Imp
 	if err != nil {
 		return err
 	}
-	moved := make(map[string]string, len(report.Moved)+len(report.LocalRenumbers))
-	for _, list := range [][]ImportRemapEntry{report.Moved, report.LocalRenumbers} {
-		for _, m := range list {
-			moved[m.OldPath] = m.NewPath
-		}
-	}
-	at := make(map[string]localIdentity, len(local)) // the id each local node ends at
-	for _, l := range local {
-		final := l.id
-		if newID, ok := moved[l.id]; ok {
-			final = newID
-		}
-		at[final] = l
-	}
+	at := finalIdentities(local, report)
+	batch := make(map[string]int) // same-second batch key -> adoptions counted in it (swapBatch.counts)
+	var batches []swapBatch       // the batch of each adoption added below
+	first := len(report.UIDAdoptions)
 	for i := range data.Nodes {
 		f := &data.Nodes[i]
 		l, held := at[f.ID]
@@ -75,15 +71,59 @@ func (s *Store) planUIDAdoptions(ctx context.Context, data *ExportData, mode Imp
 		report.UIDAdoptions = append(report.UIDAdoptions, ImportUIDAdoption{
 			ID: f.ID, LocalUID: l.uid, FileUID: f.UID, LocalTitle: l.title, FileTitle: f.Title,
 		})
+		b := batchOf(f.Project, f.ParentID, pairSide{l.createdAt, l.title}, pairSide{f.CreatedAt, f.Title})
+		batches = append(batches, b)
+		if b.counts() {
+			batch[b.key]++
+		}
+	}
+	for i, b := range batches { // MTIX-95.31.19.15: flag the pairs swapSuspect names
+		report.UIDAdoptions[first+i].SameSecond = b.flagged(batch[b.key])
 	}
 	return nil
+}
+
+// finalIdentities indexes the local nodes by the id each ends at once the
+// planned moves and renumbers (report.Moved, report.LocalRenumbers) are
+// applied.
+func finalIdentities(local []localIdentity, report *ImportReconcileReport) map[string]localIdentity {
+	moved := make(map[string]string, len(report.Moved)+len(report.LocalRenumbers))
+	for _, list := range [][]ImportRemapEntry{report.Moved, report.LocalRenumbers} {
+		for _, m := range list {
+			moved[m.OldPath] = m.NewPath
+		}
+	}
+	at := make(map[string]localIdentity, len(local))
+	for _, l := range local {
+		final := l.id
+		if newID, ok := moved[l.id]; ok {
+			final = newID
+		}
+		at[final] = l
+	}
+	return at
+}
+
+// sameSecondPairs lists the adoptions swapSuspect flagged, in report order
+// (MTIX-95.31.19.15).
+func sameSecondPairs(adoptions []ImportUIDAdoption) []sameSecondPair {
+	var pairs []sameSecondPair
+	for _, a := range adoptions {
+		if a.SameSecond {
+			pairs = append(pairs, sameSecondPair{id: a.ID, localTitle: a.LocalTitle, fileTitle: a.FileTitle})
+		}
+	}
+	return pairs
 }
 
 // loadLocalIdentities reads the id, uid and title of every local node,
 // soft-deleted ones included: a merge adopts a uid for them too.
 func (s *Store) loadLocalIdentities(ctx context.Context) ([]localIdentity, error) {
 	// Every local node's id, uid and title, deleted rows included.
-	rows, err := s.readDB.QueryContext(ctx, `SELECT id, COALESCE(uid, ''), title FROM nodes`)
+	// The project and creation time place a task in its same-second batch
+	// (swapSuspect, MTIX-95.31.19.15).
+	rows, err := s.readDB.QueryContext(ctx,
+		`SELECT id, COALESCE(uid, ''), title, project, COALESCE(created_at, '') FROM nodes`)
 	if err != nil {
 		return nil, fmt.Errorf("read the local nodes for the uid adoptions: %w", err)
 	}
@@ -95,7 +135,7 @@ func (s *Store) loadLocalIdentities(ctx context.Context) ([]localIdentity, error
 	var nodes []localIdentity
 	for rows.Next() {
 		var n localIdentity
-		if err := rows.Scan(&n.id, &n.uid, &n.title); err != nil {
+		if err := rows.Scan(&n.id, &n.uid, &n.title, &n.project, &n.createdAt); err != nil {
 			return nil, fmt.Errorf("read the local nodes for the uid adoptions: %w", err)
 		}
 		nodes = append(nodes, n)

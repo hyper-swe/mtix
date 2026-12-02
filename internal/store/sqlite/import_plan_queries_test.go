@@ -81,6 +81,10 @@ func planQueryCases() []planQueryCase {
 		{name: "planRemapClearSQL", sql: planRemapClearSQL, scans: 1},
 		{name: "planRemapFillSQL", sql: planRemapFillSQL, args: []any{int(secRemap), true}, uses: "PRIMARY KEY"},
 		{name: "planRemapAdoptSQL", sql: planRemapAdoptSQL, args: []any{int(secAdoption)}, uses: "PRIMARY KEY"},
+		{name: "planBatchNoteSQL", sql: planBatchNoteSQL, args: []any{"k"}},
+		{name: "planSuspectAddSQL", sql: planSuspectAddSQL, args: []any{0, "k", 1}},
+		{name: "planSuspectPageSQL", sql: planSuspectPageSQL, args: []any{-1, reportPageRows}, uses: "PRIMARY KEY"},
+		{name: "planFlagSwapSQL", sql: planFlagSwapSQL, args: []any{int(secAdoption), 0}, uses: "PRIMARY KEY"},
 		{name: "planRemapPageSQL", sql: planRemapPageSQL, args: []any{"", reportPageRows}, uses: "plan_remap_uid"},
 	}
 }

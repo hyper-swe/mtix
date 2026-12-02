@@ -35,6 +35,13 @@ type ReplaceDiff struct {
 	DepsRemoved []string
 	// Losses lists, by node id, the local data the file lacks.
 	Losses []NodeLoss
+	// SameSecondAdopted are the ids of the local tasks whose uid the replace
+	// takes from the file at an equal creation instant with an equal title: a
+	// uid a clone assigned when it upgraded, or on import, adopted for the
+	// same task (MTIX-95.31.19.15, FR-15.2i). Nothing is lost, but the
+	// clones' uids for the task could not be told apart, so the automatic
+	// import names each one.
+	SameSecondAdopted []string
 }
 
 // NodeLoss lists what a replace import would delete from one local node
@@ -84,8 +91,14 @@ type NodeLoss struct {
 	// task imported from one. Taken for a different task, the replace
 	// would delete the whole local task; a merge renumbers it.
 	DifferentTitleNoUID bool
-	LocalTitle          string
-	FileTitle           string
+	// SameSecond is true when SameTaskAtUpgrade holds and another task under
+	// the same parent, created in the same second, also holds another uid in
+	// the file: the clones may have numbered the siblings differently, and a
+	// merge adopting the file's uid asks for --confirm (swapSuspect,
+	// MTIX-95.31.19.15).
+	SameSecond bool
+	LocalTitle string
+	FileTitle  string
 }
 
 // Lossy reports whether the replace would delete any local data.
@@ -98,22 +111,6 @@ func (l *NodeLoss) lossy() bool {
 	return l.WholeNode || len(l.Annotations) > 0 || len(l.Unresolved) > 0 ||
 		l.Activity > 0 || len(l.Fields) > 0 || len(l.BothChanged) > 0 || len(l.Dependencies) > 0 || l.SameTaskAtUpgrade ||
 		l.DifferentTitleNoUID
-}
-
-// markSameTaskAtUpgrade flags, with both titles, a local node l that match
-// took for one task with in, the file's node under l's id, although their
-// titles differ: DifferentTitleNoUID when the file's node has no uid to
-// compare (differentTitleNoUID, MTIX-95.31.9: a merge takes them for
-// different tasks; a local node without a uid is compared with a backfill
-// uid, asTheMergeSeesIt), and SameTaskAtUpgrade when both carry uids that differ, so only
-// the upgrade rule of differentIdentity made them one (MTIX-95.31.6).
-func markSameTaskAtUpgrade(loss *NodeLoss, l, in *exportNode) {
-	switch {
-	case differentTitleNoUID(l, in):
-		loss.DifferentTitleNoUID, loss.LocalTitle, loss.FileTitle = true, l.Title, in.Title
-	case l.UID != in.UID && l.Title != in.Title:
-		loss.SameTaskAtUpgrade, loss.LocalTitle, loss.FileTitle = true, l.Title, in.Title
-	}
 }
 
 // DiffReplace compares a store's own export (local) with the export a
@@ -186,6 +183,10 @@ func diffReplace(local, file *ExportData, current func(*exportNode, *exportNode)
 	matched := make(map[*exportNode]bool, len(file.Nodes))
 	sameTaskAt := make(map[string]string, len(local.Nodes)) // local id -> the file's id of that task
 	diff := &ReplaceDiff{}
+	batches, err := sameSecondBatches(local, idx) // MTIX-95.31.19.15
+	if err != nil {
+		return nil, err
+	}
 	for i := range local.Nodes {
 		l, err := asTheMergeSeesIt(&local.Nodes[i]) // MTIX-95.31.9: no uid is a backfill uid
 		if err != nil {
@@ -208,7 +209,8 @@ func diffReplace(local, file *ExportData, current func(*exportNode, *exportNode)
 		if err != nil {
 			return nil, err
 		}
-		markSameTaskAtUpgrade(&loss, l, in) // MTIX-95.31.6
+		markSameTaskAtUpgrade(&loss, l, in, batches) // MTIX-95.31.6
+		diff.noteSameSecondAdoption(l, in)           // MTIX-95.31.19.15
 		if changed {
 			diff.Updated = append(diff.Updated, l.ID)
 		}
@@ -283,7 +285,7 @@ func (x *replaceIndex) match(l *exportNode) (same, different *exportNode) {
 
 // sort orders every list of the diff, the losses by node id.
 func (d *ReplaceDiff) sort() {
-	for _, list := range [][]string{d.Added, d.Updated, d.Removed, d.DepsAdded, d.DepsRemoved} {
+	for _, list := range [][]string{d.Added, d.Updated, d.Removed, d.DepsAdded, d.DepsRemoved, d.SameSecondAdopted} {
 		sort.Strings(list)
 	}
 	sort.Slice(d.Losses, func(i, j int) bool { return d.Losses[i].NodeID < d.Losses[j].NodeID })

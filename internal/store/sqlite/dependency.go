@@ -275,7 +275,27 @@ func autoUnblockNode(ctx context.Context, tx *sql.Tx, h historyToucher, nodeID s
 	return restoreUnblockedNode(ctx, tx, nodeID, previousStatus, clocks...)
 }
 
-// restoreUnblockedNode preserves the existing checked unblock event path.
+// derivedEmitSuppressedKey marks a context as belonging to remote apply.
+type derivedEmitSuppressedKey struct{}
+
+// withoutDerivedEmit returns a context under which an auto-unblock restores
+// the dependent's status but emits no local event (MTIX-337.6). Only the
+// remote-apply path sets it: a pulled event replays an effect whose origin
+// replica already emitted its own unblock event, so deriving it again would
+// queue a duplicate at a stale lamport. Local paths never set it.
+func withoutDerivedEmit(ctx context.Context) context.Context {
+	return context.WithValue(ctx, derivedEmitSuppressedKey{}, true)
+}
+
+// derivedEmitSuppressed reports whether ctx came from withoutDerivedEmit.
+func derivedEmitSuppressed(ctx context.Context) bool {
+	v, _ := ctx.Value(derivedEmitSuppressedKey{}).(bool)
+	return v
+}
+
+// restoreUnblockedNode restores the dependent's status and, for a local
+// caller, emits the unblock event. Under withoutDerivedEmit (remote apply) it
+// restores the status only (MTIX-337.6).
 func restoreUnblockedNode(ctx context.Context, tx *sql.Tx, nodeID string, previousStatus sql.NullString, clocks ...func() time.Time) error {
 	// Restore to previous_status.
 	restoreTo := model.StatusOpen
@@ -291,6 +311,12 @@ func restoreUnblockedNode(ctx context.Context, tx *sql.Tx, nodeID string, previo
 	)
 	if err != nil {
 		return fmt.Errorf("auto-unblock node %s: %w", nodeID, err)
+	}
+
+	// MTIX-337.6: a pulled event mirrors the origin's own unblock event, which
+	// reaches this replica in the same stream; emit nothing here.
+	if derivedEmitSuppressed(ctx) {
+		return nil
 	}
 
 	// MTIX-17 / FR-3.8: emit a sync event so teammates pulling from

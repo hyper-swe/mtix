@@ -285,8 +285,22 @@ func (a syncApplier) applyTransitionStatus(ctx context.Context, tx *sql.Tx, e *m
 		return fmt.Errorf("apply transition_status %s: recalc progress: %w", format.EventID(e.EventID), err)
 	}
 	if isResolvingStatus(in.to) {
-		if err := unblockDependents(ctx, tx, a.store, id, e.AuthorID, a.clock); err != nil {
+		// MTIX-337.6: restore the dependents without emitting; the origin's
+		// own unblock events arrive in the pulled stream.
+		if err := unblockDependents(withoutDerivedEmit(ctx), tx, a.store, id, e.AuthorID, a.clock); err != nil {
 			return fmt.Errorf("apply transition_status %s: auto-unblock dependents: %w", format.EventID(e.EventID), err)
+		}
+	}
+	// MTIX-337.6: the origin's blocked -> open event is a replay of its own
+	// auto-unblock, true on the origin when it was emitted. This replica may
+	// since have re-blocked the node (a pulled unlink_dep or resolution
+	// restored it without an event, then a local link blocked it again, and
+	// that auto-block emits nothing). Re-apply the rule, emitting nothing: the
+	// blocker's own link_dep event carries the cause to every other replica,
+	// which blocks the node on applying it, in any order.
+	if leavesBlockedForActive(before, in.to) {
+		if err := autoBlockNode(ctx, tx, a.store, id, a.clock); err != nil {
+			return fmt.Errorf("apply transition_status %s: re-block %s: %w", format.EventID(e.EventID), id, err)
 		}
 	}
 	// MTIX-112.17.16.40 / FR-3.8: a synced reopen of a resolved blocker blocks
@@ -466,7 +480,8 @@ func (a syncApplier) applyUnlinkDep(ctx context.Context, tx *sql.Tx, e *model.Sy
 	// to_id (p.DependsOnNodeID); autoUnblockNode re-counts remaining blockers,
 	// so it is a safe no-op when others remain.
 	if depType == string(model.DepTypeBlocks) {
-		if err := autoUnblockNode(ctx, tx, a.store, p.DependsOnNodeID, a.clock); err != nil {
+		// MTIX-337.6: restore without emitting (see applyTransitionStatus).
+		if err := autoUnblockNode(withoutDerivedEmit(ctx), tx, a.store, p.DependsOnNodeID, a.clock); err != nil {
 			return fmt.Errorf("apply unlink_dep %s: auto-unblock %s: %w", format.EventID(e.EventID), p.DependsOnNodeID, err)
 		}
 	}

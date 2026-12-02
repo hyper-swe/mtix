@@ -21,6 +21,14 @@ func reopensBlocker(from, to model.Status) bool {
 	return isResolvingStatus(from) && !isResolvingStatus(to)
 }
 
+// leavesBlockedForActive reports whether a status change takes a node out of
+// blocked into open or in_progress, the shape of an origin replica's
+// auto-unblock event (MTIX-337.6, FR-3.8).
+func leavesBlockedForActive(from, to model.Status) bool {
+	return from == model.StatusBlocked &&
+		(to == model.StatusOpen || to == model.StatusInProgress)
+}
+
 // blocksDependentIDs lists the nodes that blockerID blocks: the to_id of every
 // blocks edge whose from_id is blockerID.
 func blocksDependentIDs(ctx context.Context, tx *sql.Tx, blockerID string) ([]string, error) {

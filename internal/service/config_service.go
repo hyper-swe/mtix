@@ -268,14 +268,15 @@ func (cs *ConfigService) InitConfig(rootDir, prefix string) error {
 // loadFromFile parses a simple YAML config file.
 // Uses a minimal parser since viper import is deferred to CLI layer.
 func (cs *ConfigService) loadFromFile(path string) error {
-	given := path
-	path, err := store.ResolveConfigPath(given)
+	return cs.loadFromFileWithHooks(path, nil)
+}
+
+// loadFromFileWithHooks is loadFromFile with test seams (hooks is nil in
+// production).
+func (cs *ConfigService) loadFromFileWithHooks(path string, hooks *configHooks) error {
+	data, err := readFileConfined(path, hooks)
 	if err != nil {
-		return fmt.Errorf("load config %s: %w", given, err)
-	}
-	data, err := os.ReadFile(path) //nolint:gosec // path resolved and confined to the config directory
-	if err != nil {
-		return fmt.Errorf("read config %s: %w", path, err)
+		return fmt.Errorf("load config %s: %w", path, err)
 	}
 
 	// Simple YAML parser for flat and one-level nested keys.

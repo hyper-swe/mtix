@@ -25,28 +25,49 @@ import (
 // or dangling entry returns the path unchanged: the caller reads nothing or
 // replaces the entry itself, never a file beyond it.
 func ResolveConfigPath(path string) (string, error) {
+	resolved, _, err := ResolveConfigPathIdentity(path)
+	return resolved, err
+}
+
+// ResolveConfigPathIdentity is ResolveConfigPath that also returns the
+// identity (os.Stat) of the resolved config directory as the checks saw it,
+// so a caller that opens that directory can compare what it opened with what
+// was checked (os.SameFile). The identity is nil when the directory does not
+// exist.
+func ResolveConfigPathIdentity(path string) (string, os.FileInfo, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
-		return "", invalidConfigPath("resolve config path", err)
+		return "", nil, invalidConfigPath("resolve config path", err)
 	}
 	dir := filepath.Dir(abs)
 	realDir, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return abs, nil
+			return abs, nil, nil
 		}
-		return "", invalidConfigPath("resolve config directory", err)
+		return "", nil, invalidConfigPath("resolve config directory", err)
 	}
 	realRoot, err := filepath.EvalSymlinks(filepath.Dir(dir))
 	if err != nil {
-		return "", invalidConfigPath("resolve project root", err)
+		return "", nil, invalidConfigPath("resolve project root", err)
 	}
 	if !withinDir(realRoot, realDir, true) {
-		return "", invalidConfigPath("config directory resolves outside the project", nil)
+		return "", nil, invalidConfigPath("config directory resolves outside the project", nil)
 	}
 	if metaErr := refuseMetadataDir(realRoot, realDir); metaErr != nil {
-		return "", metaErr
+		return "", nil, metaErr
 	}
+	dirInfo, err := os.Stat(realDir)
+	if err != nil {
+		return "", nil, invalidConfigPath("stat config directory", err)
+	}
+	resolved, err := resolveConfigEntry(abs, realDir)
+	return resolved, dirInfo, err
+}
+
+// resolveConfigEntry resolves the config entry itself inside the checked
+// directory. A missing or dangling entry returns abs unchanged.
+func resolveConfigEntry(abs, realDir string) (string, error) {
 	resolved, err := filepath.EvalSymlinks(abs)
 	if err != nil {
 		if os.IsNotExist(err) {

@@ -7,9 +7,12 @@
 package mtix_test
 
 import (
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"testing"
 
@@ -218,4 +221,158 @@ func TestGolangciConfig_ComplexityLimitsSet(t *testing.T) {
 	// Verify cognitive complexity limit of 20.
 	assert.Contains(t, config, "min-complexity: 20",
 		"gocognit should be set to max complexity 20")
+}
+
+// isUntrackedToolDir reports whether a directory name is a version-control,
+// tool-state or dependency directory that is never tracked on main, so a
+// patch backup inside it is not a repository file. internal-docs is a
+// gitignored separate checkout inside developers' trees (.gitignore line 114,
+// "internal-docs/"), so it is not part of this repository either.
+func isUntrackedToolDir(name string) bool {
+	switch name {
+	case ".git", ".mgit", ".hyperswe", ".claude", ".codex-lane", ".idea",
+		".vscode", ".cursor", ".playwright-mcp", "node_modules", "internal-docs":
+		return true
+	}
+	return false
+}
+
+// findPatchBackups walks root and returns the sorted, root-relative paths of
+// every non-directory entry ending in .orig or .rej. Symlinks are reported by
+// their own name and never followed, so a symlinked directory is not entered.
+// Directories below the root that are untracked tool or output directories
+// (see isUntrackedToolDir) are skipped; tracked dot directories such as
+// .github, .claude-plugin, .codex-plugin, .agents and .mtix are scanned.
+func findPatchBackups(root string) ([]string, error) {
+	var found []string
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			if path != root && isUntrackedToolDir(d.Name()) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if strings.HasSuffix(d.Name(), ".orig") || strings.HasSuffix(d.Name(), ".rej") {
+			rel, relErr := filepath.Rel(root, path)
+			if relErr != nil {
+				return fmt.Errorf("relative path of %s: %w", path, relErr)
+			}
+			found = append(found, filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("walk %s: %w", root, err)
+	}
+	sort.Strings(found)
+	return found, nil
+}
+
+// TestFindPatchBackups_TreeShapes_ReportsOnlyOrigAndRej exercises the walk
+// on temporary trees: which files are reported and which directories are skipped.
+func TestFindPatchBackups_TreeShapes_ReportsOnlyOrigAndRej(t *testing.T) {
+	tests := []struct {
+		name  string
+		files []string
+		want  []string
+	}{
+		{"clean tree", []string{"main.go", "pkg/a.go"}, nil},
+		{"orig at root", []string{"a.orig", "main.go"}, []string{"a.orig"}},
+		{"nested rej", []string{"x/y.rej", "x/z.go"}, []string{"x/y.rej"}},
+		{"node_modules ignored", []string{"node_modules/p/a.orig", "web/node_modules/b.rej"}, nil},
+		{"untracked tool directories ignored", []string{
+			".git/a.orig", ".mgit/a.orig", ".hyperswe/b.rej", ".claude/c.orig", ".codex-lane/d.rej",
+			".idea/e.orig", ".vscode/f.orig", ".cursor/g.rej", ".playwright-mcp/h.orig",
+		}, nil},
+		{"gitignored internal-docs checkout ignored", []string{"internal-docs/x.orig", "internal-docs/d/y.rej"}, nil},
+		{"tracked dot directories scanned", []string{
+			".github/x.orig", ".claude-plugin/y.rej", ".codex-plugin/z.orig", ".agents/a.rej", ".mtix/b.orig",
+		}, []string{
+			".agents/a.rej", ".claude-plugin/y.rej", ".codex-plugin/z.orig", ".github/x.orig", ".mtix/b.orig",
+		}},
+		{"sorted by path string not walk order", []string{"a/y.orig", "a.d/x.orig"},
+			[]string{"a.d/x.orig", "a/y.orig"}},
+		{"similar names not matched", []string{"foo.original", "bar.rejected", "orig", "rej"}, nil},
+		{"several sorted", []string{"z.rej", "a/b.orig", "m.orig"}, []string{"a/b.orig", "m.orig", "z.rej"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			for _, f := range tt.files {
+				p := filepath.Join(root, filepath.FromSlash(f))
+				require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o750))
+				require.NoError(t, os.WriteFile(p, []byte("x"), 0o600))
+			}
+			got, err := findPatchBackups(root)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+// TestFindPatchBackups_RootInsideToolDirectory_StillScanned pins that the
+// skip set applies only below the root: a root that is itself named like a
+// tool directory is scanned.
+func TestFindPatchBackups_RootInsideToolDirectory_StillScanned(t *testing.T) {
+	root := filepath.Join(t.TempDir(), ".claude")
+	require.NoError(t, os.MkdirAll(root, 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "a.orig"), []byte("x"), 0o600))
+
+	got, err := findPatchBackups(root)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"a.orig"}, got)
+}
+
+// TestFindPatchBackups_Symlinks_ReportsFileLinksAndNeverFollowsDirLinks pins
+// symlink behaviour: a link named *.orig is reported by its own name, and a
+// link to a directory is not entered.
+func TestFindPatchBackups_Symlinks_ReportsFileLinksAndNeverFollowsDirLinks(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(outside, "b.orig"), []byte("x"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "real.go"), []byte("x"), 0o600))
+	require.NoError(t, os.Symlink(filepath.Join(root, "real.go"), filepath.Join(root, "link.orig")))
+	require.NoError(t, os.Symlink(outside, filepath.Join(root, "dirlink")))
+
+	got, err := findPatchBackups(root)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"link.orig"}, got)
+}
+
+// TestFindPatchBackups_WalkFailures_ReturnWrappedError verifies a missing root
+// and an unreadable subdirectory surface as errors instead of a clean result.
+func TestFindPatchBackups_WalkFailures_ReturnWrappedError(t *testing.T) {
+	t.Run("missing root", func(t *testing.T) {
+		got, err := findPatchBackups(filepath.Join(t.TempDir(), "absent"))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "walk ")
+		assert.Nil(t, got)
+	})
+	t.Run("unreadable subdirectory", func(t *testing.T) {
+		if os.Getuid() == 0 {
+			t.Skip("root ignores directory permissions")
+		}
+		root := t.TempDir()
+		sub := filepath.Join(root, "locked")
+		require.NoError(t, os.MkdirAll(sub, 0o750))
+		require.NoError(t, os.WriteFile(filepath.Join(sub, "a.orig"), []byte("x"), 0o600))
+		require.NoError(t, os.Chmod(sub, 0o000))
+		t.Cleanup(func() { assert.NoError(t, os.Chmod(sub, 0o750)) })
+
+		got, err := findPatchBackups(root)
+		require.Error(t, err)
+		assert.Nil(t, got)
+	})
+}
+
+// TestProjectStructure_NoPatchBackupFiles fails naming every
+// *.orig or *.rej file in the source tree.
+func TestProjectStructure_NoPatchBackupFiles(t *testing.T) {
+	found, err := findPatchBackups(projectRoot(t))
+	require.NoError(t, err)
+	require.Empty(t, found,
+		"patch backup files found; remove them (they come from patch(1) applying with an offset or a reject)")
 }

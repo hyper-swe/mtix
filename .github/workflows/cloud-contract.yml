@@ -25,6 +25,10 @@ on:
 permissions:
   contents: read
 
+# MTIX-332: deliberately no concurrency group. This gate runs on demand and
+# as a release gate; a cancelled or replaced run would read as a failed release
+# gate, and even a group with cancel-in-progress false drops an older pending run.
+
 jobs:
   cloud-contract:
     runs-on: ubuntu-22.04

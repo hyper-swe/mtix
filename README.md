@@ -22,7 +22,7 @@ mtix (micro-ticks) is a hierarchical task management system where multiple LLM c
 
 **Multi-agent orchestration, not just assignment.** Agents register, claim nodes, send heartbeats, and run sessions. mtix tracks who is working on what, detects stalled agents, prevents double-claiming, and auto-recovers from crashes. When ten agents work in parallel, node state and agent state stay consistent.
 
-**Every state change is auditable.** Each transition records who, when, and why — in the same transaction as the data write. An auditor can trace any node's full lifecycle from creation to completion. Built for environments where `DO-178C`, `IEC 62304`, and `NASA-STD-8739.8` apply.
+**Every state change is auditable.** Each transition records who, when, and why — in the same transaction as the data write. An auditor can trace any node's full lifecycle from creation to completion.
 
 **Single binary, zero infrastructure.** Pure Go, embedded SQLite in WAL mode, embedded web UI. No database server, no container orchestration, no runtime dependencies. Copy one file, run it.
 

@@ -119,7 +119,7 @@ func TestRenderOn_TotalCap_IncludesBoardFraming(t *testing.T) {
 		require.ErrorIs(t, err, model.ErrInvalidInput, "framing that cannot fit fails loudly")
 		assert.Contains(t, err.Error(), "max_total_bytes")
 		assert.Empty(t, text)
-		for _, limit := range []int{900, 1200, 4096} {
+		for _, limit := range []int{950, 1200, 4096} {
 			text, err = render(agent, board, events, Caps{MaxTotalBytes: limit})
 			require.NoError(t, err)
 			assert.LessOrEqual(t, len(text), limit, "the cap counts the board bytes")

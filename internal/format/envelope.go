@@ -113,10 +113,10 @@ func renderInbox(agent, board string, events []Event, caps Caps, prompt bool) (s
 		return "", nil
 	}
 	renderer := envelopeBuilder{agent: agent, quotedAgent: quoteRecipient(agent), boardArg: boardArg, prompt: prompt}
-	if err := framingFits(caps, renderer.quotedAgent, boardArg, len(events)); err != nil {
+	if err := framingFits(caps, renderer.quotedAgent, board, boardArg, len(events)); err != nil {
 		return "", err
 	}
-	renderer.body.WriteString(Preamble + "\n\n")
+	renderer.body.WriteString(Preamble + "\n\n" + projectLine(board))
 	if prompt && caps.MaxTotalBytes > 0 {
 		renderer.nudgeFixed = len(renderer.nudge("")) + 1
 	}
@@ -137,16 +137,27 @@ func renderInbox(agent, board string, events []Event, caps Caps, prompt bool) (s
 // preamble plus the overflow line naming every event; the cap counts every
 // byte, so a cap below that fails loudly instead of being exceeded.
 // MinimumEnvelopeBytes covers the framing without a board.
-func framingFits(caps Caps, quotedAgent, boardArg string, count int) error {
+func framingFits(caps Caps, quotedAgent, board, boardArg string, count int) error {
 	if caps.MaxTotalBytes == 0 || boardArg == "" {
 		return nil
 	}
-	need := len(Preamble) + 2 + len(overflowLine(quotedAgent, boardArg, count))
+	need := len(Preamble) + 2 + len(projectLine(board)) + len(overflowLine(quotedAgent, boardArg, count))
 	if need > caps.MaxTotalBytes {
 		return fmt.Errorf("max_total_bytes %d is too small for the envelope framing with the board selection (%d bytes needed); raise max_total_bytes in wake.json or set it to 0 (unlimited): %w",
 			caps.MaxTotalBytes, need, model.ErrInvalidInput)
 	}
 	return nil
+}
+
+// projectLine names the project root the events were read from, once per
+// envelope, as one POSIX-quoted word (MTIX-340). BoardSelection has already
+// validated board, so the word cannot break the line. It is empty without a
+// board, as MCP envelopes carry none.
+func projectLine(board string) string {
+	if board == "" {
+		return ""
+	}
+	return "project: " + quoteRecipient(board) + "\n\n"
 }
 
 // envelopeBuilder accumulates output once; uncapped rendering never rebuilds

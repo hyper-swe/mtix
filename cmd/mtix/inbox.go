@@ -227,10 +227,7 @@ func writeInbox(agent, format string, events []sqlite.InboxEvent) error {
 		return nil
 	}
 	if app.jsonOutput {
-		if events == nil {
-			events = []sqlite.InboxEvent{}
-		}
-		return out.WriteJSON(events)
+		return out.WriteJSON(inboxJSONEvents(events))
 	}
 	if len(events) == 0 {
 		out.WriteHuman("(inbox empty)\n")
@@ -240,6 +237,7 @@ func writeInbox(agent, format string, events []sqlite.InboxEvent) error {
 	if err != nil {
 		return fmt.Errorf("render inbox: %w", err)
 	}
+	out.WriteHuman("project: %s\n", inboxformat.SafeLine(inboxBoardRoot()))
 	for _, e := range events {
 		// Author and node id are one-line text; the body keeps its lines but
 		// every continuation line is indented, so a stored body cannot forge
@@ -270,8 +268,30 @@ func explainAckBoard(err error) error {
 	if !errors.Is(err, sqlite.ErrSeqOutsideJournal) {
 		return err
 	}
-	return fmt.Errorf("%w\nboard checked: %s\nthe event may belong to another board: read and ack with the same board selection, for example mtix -C <board> inbox ack <seq> --agent <id>",
-		err, inboxBoardRoot())
+	// The store knows no project paths; the CLI adds them here (MTIX-340). Both
+	// paths are user-controlled text, so they print through SafeLine.
+	return fmt.Errorf("%w\nproject checked: %s (.mtix: %s)\nthe event may belong to another project: read and ack with the same project selection, for example mtix -C <project> inbox ack <seq> --agent <id>",
+		err, inboxformat.SafeLine(inboxBoardRoot()), inboxformat.SafeLine(app.mtixDir))
+}
+
+// inboxJSONEvent is one element of `mtix inbox --json`: the stored event plus
+// the project it was read from, so a reader acting from another repository can
+// tell which board the seq belongs to (MTIX-340). The field is additive.
+type inboxJSONEvent struct {
+	sqlite.InboxEvent
+	Project string `json:"project"`
+}
+
+// inboxJSONEvents tags every event with the project root it was read from.
+// An empty result stays the bare empty array, which existing consumers parse
+// as a list; it has no element to carry the field.
+func inboxJSONEvents(events []sqlite.InboxEvent) []inboxJSONEvent {
+	project := inboxBoardRoot()
+	out := make([]inboxJSONEvent, len(events))
+	for i, e := range events {
+		out[i] = inboxJSONEvent{InboxEvent: e, Project: project}
+	}
+	return out
 }
 
 func loadInboxEnvelopeCaps(agents ...string) (inboxformat.Caps, error) {
@@ -337,7 +357,7 @@ func runInboxAck(agent string, seqs []string, through bool) error {
 			return explainAckBoard(err)
 		}
 		if app.jsonOutput {
-			return out.WriteJSON(map[string]any{"agent": agent, "acked_through": maxSeq})
+			return out.WriteJSON(map[string]any{"agent": agent, "acked_through": maxSeq, "project": inboxBoardRoot()})
 		}
 		out.WriteHuman("✓ %s acked through %d\n", agent, maxSeq)
 		return nil
@@ -350,7 +370,7 @@ func runInboxAck(agent string, seqs []string, through bool) error {
 		}
 	}
 	if app.jsonOutput {
-		return out.WriteJSON(map[string]any{"agent": agent, "acked": parsed})
+		return out.WriteJSON(map[string]any{"agent": agent, "acked": parsed, "project": inboxBoardRoot()})
 	}
 	out.WriteHuman("✓ %s acked %v\n", agent, parsed)
 	return nil

@@ -31,7 +31,14 @@ const boardSelectionAgent = "worker"
 // resolved absolute project root.
 func newInboxBoard(t *testing.T, n int) string {
 	t.Helper()
-	root := t.TempDir()
+	return newInboxBoardAt(t, t.TempDir(), n)
+}
+
+// newInboxBoardAt is newInboxBoard on a project directory the caller chose,
+// for roots whose names carry hostile characters.
+func newInboxBoardAt(t *testing.T, root string, n int) string {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(root, 0o755))
 	resolved, err := filepath.EvalSymlinks(root)
 	require.NoError(t, err)
 	dataDir := filepath.Join(resolved, ".mtix", "data")
@@ -138,9 +145,10 @@ func TestInboxAck_OutsideJournal_NamesBoardAndHintsC(t *testing.T) {
 			assert.ErrorIs(t, err, model.ErrInvalidInput, "the exit-code class is unchanged")
 			msg := err.Error()
 			assert.Contains(t, msg, "outside the journal")
-			assert.Contains(t, msg, "board checked: "+boardB)
-			assert.Contains(t, msg, "may belong to another board")
-			assert.Contains(t, msg, "mtix -C <board> inbox ack")
+			assert.ErrorIs(t, err, sqlite.ErrSeqOutsideJournal, "the sentinel stays in the chain")
+			assert.Contains(t, msg, "project checked: "+boardB+" (.mtix: "+filepath.Join(boardB, ".mtix")+")")
+			assert.Contains(t, msg, "may belong to another project")
+			assert.Contains(t, msg, "mtix -C <project> inbox ack <seq> --agent <id>")
 			assert.Len(t, boardInbox(t, boardA), len(events), "nothing was acked anywhere")
 		})
 	}
@@ -151,7 +159,7 @@ func TestInboxAck_OtherErrors_NotAnnotatedWithBoard(t *testing.T) {
 	board := newInboxBoard(t, 1)
 	_, err := runMtixIn(t, board, "inbox", "ack", "x1", "--agent", boardSelectionAgent)
 	require.Error(t, err)
-	assert.NotContains(t, err.Error(), "board checked")
+	assert.NotContains(t, err.Error(), "project checked")
 }
 
 func TestInboxListing_AckHint_PinsBoardRead(t *testing.T) {

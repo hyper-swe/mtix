@@ -14,6 +14,25 @@ import (
 // in the service). A commit that leaves the stat token unchanged is caught by it.
 const inboxWaitSafetyFloor = time.Minute
 
+// The tick of a parked wait backs off while nothing changes (MTIX-339, FR-19.4):
+// it starts at InboxWaitTickMin and doubles per unchanged tick up to
+// InboxWaitTickMax. The cap is the worst-case added wake latency of a new event,
+// so it stays well inside the documented two seconds (a commit is seen within
+// InboxWaitTickMax, then one read).
+const (
+	// InboxWaitTickMin is the first tick of a parked wait and the tick after any change.
+	InboxWaitTickMin = 250 * time.Millisecond
+	// InboxWaitTickMax is the longest tick of an idle parked wait.
+	InboxWaitTickMax = time.Second
+)
+
+// NextInboxWaitTick returns the tick after one more unchanged tick of length
+// cur: double it, never below InboxWaitTickMin and never above InboxWaitTickMax
+// (MTIX-339, FR-19.4).
+func NextInboxWaitTick(cur time.Duration) time.Duration {
+	return min(max(cur*2, InboxWaitTickMin), InboxWaitTickMax)
+}
+
 // waitPark is the bookkeeping of one parked InboxWait (MTIX-328, FR-19.4): when
 // a read last carried the session touch (the lease), whether a token failure
 // was already reported, and the token and time of the latest query so the park
@@ -74,16 +93,28 @@ func (s *Store) waitSafety() time.Duration {
 	return inboxWaitSafetyFloor
 }
 
+// setWaitTick restarts the park ticker at d and tells the test seam (MTIX-339).
+func (s *Store) setWaitTick(ticker *time.Ticker, d time.Duration) {
+	ticker.Reset(d)
+	if s.onWaitTick != nil {
+		s.onWaitTick(d)
+	}
+}
+
 // parkUntilMoved sleeps tick by tick until the token differs from the one taken
 // before the latest query (p.tok) or the safety floor since p.readAt has passed
 // (MTIX-328, FR-19.4). While the token is unchanged a tick runs no query. It
-// returns true when the wait's own window is spent.
-func (s *Store) parkUntilMoved(ctx context.Context, tick <-chan time.Time, win waitWindow, p *waitPark) (spent bool, err error) {
+// returns true when the wait's own window is spent. While the token stays
+// unchanged the ticker backs off from InboxWaitTickMin to InboxWaitTickMax
+// (MTIX-339); a re-read restarts it at the minimum.
+func (s *Store) parkUntilMoved(ctx context.Context, ticker *time.Ticker, win waitWindow, p *waitPark) (spent bool, err error) {
+	step := InboxWaitTickMin
+	s.setWaitTick(ticker, step)
 	for {
 		select {
 		case <-ctx.Done():
 			return false, ctx.Err()
-		case <-tick:
+		case <-ticker.C:
 		}
 		mono := s.waitMonoNow()
 		if win.spent(s.waitNow(), mono) {
@@ -95,5 +126,7 @@ func (s *Store) parkUntilMoved(ctx context.Context, tick <-chan time.Time, win w
 		if cur, ok := s.waitToken(ctx, p); !ok || cur != p.tok {
 			return false, nil
 		}
+		step = NextInboxWaitTick(step) // unchanged: tick less often
+		s.setWaitTick(ticker, step)
 	}
 }

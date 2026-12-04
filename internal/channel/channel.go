@@ -47,9 +47,13 @@ type Adapter interface {
 	Push(e Event) error
 }
 
-// pumpPollInterval bounds one Source.Next block, so ctx cancellation is
-// honored promptly even against a source with no native wakeup.
-const pumpPollInterval = 5 * time.Second
+// pumpWait is the wait the pump hands Source.Next: zero, meaning block until an
+// event or ctx cancellation. The pump holds ONE wait for an idle session
+// instead of re-entering a bounded one every few seconds: each re-entry of the
+// inbox source costs a count, a full read and two waiter-row commits that move
+// every other parked waiter's change token (MTIX-339). A Source must therefore
+// honor ctx cancellation promptly, as InboxSource does.
+const pumpWait time.Duration = 0
 
 // Pump drains src into ad until ctx is cancelled. It never returns an error:
 // source failures are logged and retried next round; adapter failures are
@@ -62,7 +66,7 @@ func Pump(ctx context.Context, src Source, ad Adapter, logger *slog.Logger) {
 		if ctx.Err() != nil {
 			return
 		}
-		events, err := src.Next(ctx, pumpPollInterval)
+		events, err := src.Next(ctx, pumpWait)
 		if err != nil {
 			if ctx.Err() != nil {
 				return

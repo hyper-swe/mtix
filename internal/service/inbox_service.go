@@ -35,6 +35,8 @@ type InboxService struct {
 	waitClock func() time.Time // wall clock for the wait timeout; nil uses the system clock (MTIX-245)
 	waitMono  func() time.Time // monotonic clock for the wait timeout and floor; nil uses time.Now (MTIX-245)
 	waitFloor time.Duration    // safety-read floor for an unchanged wait; zero uses inboxSafetyFloor (MTIX-326)
+
+	onWaitTick func(time.Duration) // test seam: called with every tick the park sets on its ticker (MTIX-339)
 }
 
 // InboxEvent is the per-agent event contract per FR-19.4, with unchanged JSON.

@@ -38,6 +38,18 @@ type configHooks struct {
 	// afterOpen runs once the config directory is held open, before the first
 	// read or write.
 	afterOpen func()
+	// stepErr, when set, is asked after each temp-file step of a write
+	// succeeds (write, chmod, sync, close) and may return an error for it.
+	stepErr func(step string) error
+}
+
+// after returns err, or, when err is nil, the error a test injected for step.
+// It is a no-op on a nil receiver (production).
+func (h *configHooks) after(step string, err error) error {
+	if err != nil || h == nil || h.stepErr == nil {
+		return err
+	}
+	return h.stepErr(step)
 }
 
 // writeFileAtomicWithHooks is writeFileAtomic with test seams (hooks is nil in
@@ -56,7 +68,7 @@ func writeFileAtomicWithHooks(path string, data []byte, hooks *configHooks) (err
 	if hooks != nil && hooks.afterOpen != nil {
 		hooks.afterOpen()
 	}
-	return replaceInRoot(root, filepath.Base(path), data)
+	return replaceInRoot(root, filepath.Base(path), data, hooks)
 }
 
 // openConfigRoot resolves the config path, opens its directory as a root and
@@ -88,7 +100,7 @@ func openConfigRoot(given string, hooks *configHooks) (*os.Root, string, error) 
 }
 
 // replaceInRoot writes data to a temp file in root and renames it over base.
-func replaceInRoot(root *os.Root, base string, data []byte) error {
+func replaceInRoot(root *os.Root, base string, data []byte, hooks *configHooks) error {
 	mode := os.FileMode(0o644)
 	if info, statErr := root.Stat(base); statErr == nil {
 		mode = info.Mode().Perm()
@@ -102,16 +114,20 @@ func replaceInRoot(root *os.Root, base string, data []byte) error {
 		_ = root.Remove(name)
 		return fmt.Errorf("%s: %w", step, err)
 	}
-	if _, err := tmp.Write(data); err != nil {
-		return fail("write temp config", err)
+	steps := []struct {
+		name string
+		run  func() error
+	}{
+		{"write temp config", func() error { _, werr := tmp.Write(data); return werr }},
+		{"chmod temp config", func() error { return tmp.Chmod(mode) }},
+		{"sync temp config", tmp.Sync},
 	}
-	if err := tmp.Chmod(mode); err != nil {
-		return fail("chmod temp config", err)
+	for _, s := range steps {
+		if err := hooks.after(s.name, s.run()); err != nil {
+			return fail(s.name, err)
+		}
 	}
-	if err := tmp.Sync(); err != nil {
-		return fail("sync temp config", err)
-	}
-	if err := tmp.Close(); err != nil {
+	if err := hooks.after("close temp config", tmp.Close()); err != nil {
 		_ = root.Remove(name)
 		return fmt.Errorf("close temp config: %w", err)
 	}
@@ -187,11 +203,31 @@ func readFileConfined(given string, hooks *configHooks) (data []byte, err error)
 			err = fmt.Errorf("close config %s: %w", path, cerr)
 		}
 	}()
+	if err = checkEntryIdentity(root, filepath.Base(path), f); err != nil {
+		return nil, fmt.Errorf("read config %s: %w", path, err)
+	}
 	data, err = io.ReadAll(f)
 	if err != nil {
 		return nil, fmt.Errorf("read config %s: %w", path, err)
 	}
 	return data, nil
+}
+
+// checkEntryIdentity refuses a read when the opened file and the directory
+// entry differ in identity; it wraps model.ErrInvalidInput.
+func checkEntryIdentity(root *os.Root, base string, f *os.File) error {
+	opened, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("stat config: %w", err)
+	}
+	entry, err := root.Lstat(base)
+	if err != nil {
+		return fmt.Errorf("stat config entry: %w", err)
+	}
+	if !os.SameFile(opened, entry) {
+		return fmt.Errorf("config entry does not match: %w", model.ErrInvalidInput)
+	}
+	return nil
 }
 
 // entryOpenError classifies a failed open of the config entry. An entry that is

@@ -34,6 +34,14 @@ type Event struct {
 // new events and returns only events not yet returned by THIS source instance
 // (a fresh instance starts over from the unacked backlog — deliberate: a new
 // session should be told about outstanding work exactly once).
+//
+// Contract (MTIX-339, MTIX-339.1, FR-19.4):
+//   - Next MUST return promptly when its context is cancelled: Pump holds ONE
+//     unbounded wait (wait = 0) for the whole session and stops only when Next
+//     returns, so a Source that ignores cancellation hangs shutdown.
+//   - Next MUST block, not return empty, while it holds nothing new: a source
+//     whose wait ends for an event it already returned makes Pump re-enter in a
+//     tight loop. InboxSource waits only for an event past its last yielded seq.
 type Source interface {
 	Next(ctx context.Context, wait time.Duration) ([]Event, error)
 }

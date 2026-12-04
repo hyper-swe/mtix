@@ -149,6 +149,28 @@ const inboxPollInterval = InboxWaitTickMin
 // cancellation. Parent cancellation, deadlines and database errors propagate.
 // Negative durations return ErrInvalidInput before reading the inbox.
 func (s *Store) InboxWait(ctx context.Context, agentID string, timeout time.Duration) ([]InboxEvent, error) {
+	return s.InboxWaitAfter(ctx, agentID, 0, timeout)
+}
+
+// hasEventAfter reports whether any event has a seq above after. Seqs are
+// sync_events rowids, so they start at 1 and after = 0 is any event.
+func hasEventAfter(events []InboxEvent, after int64) bool {
+	for _, e := range events {
+		if e.Seq > after {
+			return true
+		}
+	}
+	return false
+}
+
+// InboxWaitAfter is InboxWait whose wait ends only for an event with a seq above
+// after (MTIX-339.1, FR-19.4). An event the caller already holds (delivered and
+// not acked) keeps the inbox non-empty, so a plain InboxWait returns at once for
+// it; a caller that tracks what it was given passes the highest seq it has seen
+// and the wait parks on the change token until a NEW event arrives. The events
+// returned are the whole unacked inbox, as InboxWait returns it; after = 0 is
+// InboxWait exactly. Timeout, cancellation and error semantics are InboxWait's.
+func (s *Store) InboxWaitAfter(ctx context.Context, agentID string, after int64, timeout time.Duration) ([]InboxEvent, error) {
 	if timeout < 0 {
 		return nil, fmt.Errorf("inbox wait: negative timeout: %w", model.ErrInvalidInput)
 	}
@@ -175,7 +197,7 @@ func (s *Store) InboxWait(ctx context.Context, agentID string, timeout time.Dura
 		if err != nil {
 			return nil, inboxWaitError(ctx, queryCtx, err)
 		}
-		if len(events) > 0 {
+		if hasEventAfter(events, after) {
 			return events, nil
 		}
 		// MTIX-245: the context timer stops while the system sleeps, so the

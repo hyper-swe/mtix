@@ -4036,7 +4036,8 @@ ack ran in a different project from the one you read; the error prints
 `project checked: <root> (.mtix: <root>/.mtix)` and says the seq may belong to
 another project. Re-run the ack on the project you read from with
 `mtix -C <project> inbox ack <seq> --agent <id>`, taking `<project>` from the
-`project:` line; never ack that seq in another project.
+`project:` line, which every format prints as one POSIX-quoted word; never ack
+that seq in another project.
 
 Envelope caps are unlimited by default. An operator may set nonnegative integer
 `max_events`, `max_body_bytes` and `max_total_bytes` in the `data` object of the
@@ -5538,6 +5539,22 @@ team's sync stream.
 ---
 
 ## Troubleshooting
+
+### Inbox ack refused: seq outside the journal
+
+`mtix inbox ack <seq>` fails with a seq outside the journal when the ack ran in
+a different project from the one the seq was read in. The error prints
+`project checked: <root> (.mtix: <root>/.mtix)`, which names the project the
+ack used, and says the seq may belong to another project. Re-run the ack on the
+project you read from, taking `<project>` from the `project:` line of the
+listing (one POSIX-quoted word):
+
+```
+mtix -C <project> inbox ack <seq> --agent <id>
+```
+
+Never ack that seq in another project. See "Inbox envelopes and replies" for
+how every listing names its project.
 
 ### Exit codes
 

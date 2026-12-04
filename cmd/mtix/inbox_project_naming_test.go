@@ -25,7 +25,7 @@ func TestInboxListing_NamesProjectOnce(t *testing.T) {
 		format string
 		want   string
 	}{
-		{"plain", "project: " + boardA + "\n"},
+		{"plain", "project: '" + boardA + "'\n"},
 		{"context", "project: '" + boardA + "'\n"},
 		{"prompt", "project: '" + boardA + "'\n"},
 	} {
@@ -35,6 +35,29 @@ func TestInboxListing_NamesProjectOnce(t *testing.T) {
 			assert.Contains(t, out, tc.want)
 			assert.Equal(t, 1, strings.Count(out, "project: "), "named once per listing:\n%s", out)
 			assert.NotContains(t, out, boardB, "the listing never names the project it did not read")
+		})
+	}
+}
+
+func TestInboxListing_ProjectPathNeedingQuotes_PlainMatchesContext(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a single quote is not valid in Windows path names")
+	}
+	identityOperatorState(t)
+	for _, tc := range []struct{ name, leaf string }{
+		{"space", "my project"},
+		{"single quote", "it's"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), tc.leaf)
+			board := newInboxBoardAt(t, root, 2)
+			// One POSIX single-quoted word: an embedded quote becomes '\''.
+			wantLine := "project: '" + strings.ReplaceAll(root, "'", `'\''`) + "'\n"
+			for _, format := range []string{"plain", "context"} {
+				out, err := runMtixIn(t, board, "inbox", "--agent", boardSelectionAgent, "--format", format)
+				require.NoError(t, err)
+				assert.Contains(t, out, wantLine, "format %s", format)
+			}
 		})
 	}
 }

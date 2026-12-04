@@ -36,6 +36,11 @@ func validateRecipient(agent string) error {
 // quoteRecipient returns one POSIX single-quoted word without normalizing bytes.
 func quoteRecipient(agent string) string { return "'" + strings.ReplaceAll(agent, "'", `'\''`) + "'" }
 
+// QuoteWord returns s as one POSIX single-quoted shell word, the form every
+// inbox listing uses for the project line (MTIX-340.2). It is the same
+// implementation the envelope formats use.
+func QuoteWord(s string) string { return quoteRecipient(s) }
+
 // maxBoardPathBytes bounds the displayed board root (MTIX-189).
 const maxBoardPathBytes = 4096
 

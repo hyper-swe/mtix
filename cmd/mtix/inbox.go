@@ -237,7 +237,7 @@ func writeInbox(agent, format string, events []sqlite.InboxEvent) error {
 	if err != nil {
 		return fmt.Errorf("render inbox: %w", err)
 	}
-	out.WriteHuman("project: %s\n", inboxformat.SafeLine(inboxBoardRoot()))
+	out.WriteHuman("project: %s\n", inboxformat.SafeLine(inboxformat.QuoteWord(inboxBoardRoot())))
 	for _, e := range events {
 		// Author and node id are one-line text; the body keeps its lines but
 		// every continuation line is indented, so a stored body cannot forge

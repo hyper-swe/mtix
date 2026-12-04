@@ -135,9 +135,11 @@ func (s *Store) InboxAckThrough(ctx context.Context, agentID string, seq int64) 
 	return err
 }
 
-// inboxPollInterval is how often InboxWait re-queries while blocked. Small
-// enough to feel instant to a parked worker, large enough not to spin the DB.
-const inboxPollInterval = 250 * time.Millisecond
+// inboxPollInterval is the first tick of InboxWait while blocked: small enough
+// to feel instant to a parked worker. An idle wait backs off from it to
+// InboxWaitTickMax (MTIX-339) and runs no query while the change token is
+// unchanged.
+const inboxPollInterval = InboxWaitTickMin
 
 // InboxWait first reads pending events using the caller context, then polls
 // without holding a transaction between queries (FR-19.4). The initial read
@@ -178,7 +180,7 @@ func (s *Store) InboxWait(ctx context.Context, agentID string, timeout time.Dura
 		}
 		// MTIX-245: the context timer stops while the system sleeps, so the
 		// timeout is also checked on both clocks every tick.
-		spent, perr := s.parkUntilMoved(waitCtx, ticker.C, win, park)
+		spent, perr := s.parkUntilMoved(waitCtx, ticker, win, park)
 		if perr != nil {
 			return nil, inboxWaitError(ctx, waitCtx, perr)
 		}

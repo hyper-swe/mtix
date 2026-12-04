@@ -181,9 +181,28 @@ func (s *InboxService) readFloor(last waitProbe) time.Duration {
 	return s.safetyFloor()
 }
 
+// idleTick is the tick after one more unchanged tick of length cur (MTIX-339).
+// A wait holding events, or one without a usable token, keeps the minimum tick:
+// eligibility can move outside the database and the 2 s full-read floor
+// (MTIX-245) is measured in ticks.
+func idleTick(last waitProbe, cur time.Duration) time.Duration {
+	if last.pending > 0 || !last.tokOK {
+		return sqlite.InboxWaitTickMin
+	}
+	return sqlite.NextInboxWaitTick(cur)
+}
+
 // readDue reports whether the parked wait must run a full read now.
 func (s *InboxService) readDue(last waitProbe, mono time.Time) bool {
 	return !last.ok || mono.Sub(last.at) >= s.readFloor(last)
+}
+
+// setTick restarts the park ticker at d and tells the test seam (MTIX-339).
+func (s *InboxService) setTick(ticker *time.Ticker, d time.Duration) {
+	ticker.Reset(d)
+	if s.onWaitTick != nil {
+		s.onWaitTick(d)
+	}
 }
 
 // parkUntilChange sleeps tick by tick until a full read is due. While the
@@ -192,8 +211,11 @@ func (s *InboxService) readDue(last waitProbe, mono time.Time) bool {
 // moves no count (another agent's write) costs one count and no full read. It
 // reports done=true with a nil error when the wait's own timeout passed on
 // either clock, or with the caller's cancellation as the error (MTIX-245,
-// FR-19.4).
-func (s *InboxService) parkUntilChange(ctx, waitCtx context.Context, tick <-chan time.Time, agent string, last waitProbe, win waitWindow, ws *waitState) (bool, error) {
+// FR-19.4). While nothing changes and no event is held, the tick backs off from
+// sqlite.InboxWaitTickMin to sqlite.InboxWaitTickMax (MTIX-339).
+func (s *InboxService) parkUntilChange(ctx, waitCtx context.Context, ticker *time.Ticker, agent string, last waitProbe, win waitWindow, ws *waitState) (bool, error) {
+	step := sqlite.InboxWaitTickMin
+	s.setTick(ticker, step)
 	for {
 		select {
 		case <-waitCtx.Done():
@@ -201,7 +223,7 @@ func (s *InboxService) parkUntilChange(ctx, waitCtx context.Context, tick <-chan
 				return true, fmt.Errorf("inbox wait interrupted: %w", ctx.Err())
 			}
 			return true, nil
-		case <-tick:
+		case <-ticker.C:
 		}
 		mono := s.monoNow()
 		if win.spent(s.wallNow(), mono) {
@@ -212,8 +234,12 @@ func (s *InboxService) parkUntilChange(ctx, waitCtx context.Context, tick <-chan
 		}
 		tok, tokOK := s.changeToken(waitCtx, ws)
 		if tokOK && last.tokOK && tok == last.tok {
+			step = idleTick(last, step)
+			s.setTick(ticker, step)
 			continue // nothing was committed: no query at all
 		}
+		step = sqlite.InboxWaitTickMin // a commit moved the token: look closely again
+		s.setTick(ticker, step)
 		cur := s.countInto(waitCtx, agent, waitProbe{tok: tok, tokOK: tokOK})
 		if !cur.ok || cur.pending != last.pending || cur.total != last.total {
 			return false, nil

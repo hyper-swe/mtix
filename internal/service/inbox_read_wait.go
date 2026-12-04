@@ -13,8 +13,9 @@ import (
 	"github.com/hyper-swe/mtix/internal/store/sqlite"
 )
 
-// inboxReadPollInterval is how often a policy-applying wait probes the inbox.
-const inboxReadPollInterval = 250 * time.Millisecond
+// inboxReadPollInterval is the first tick of a policy-applying wait; an idle
+// wait backs off from it to sqlite.InboxWaitTickMax (MTIX-339).
+const inboxReadPollInterval = sqlite.InboxWaitTickMin
 
 func emptyInboxResult() InboxResult {
 	return InboxResult{Events: []InboxEvent{}, Held: InboxHeld{Reasons: []string{}}}
@@ -71,7 +72,7 @@ func (s *InboxService) InboxReadUntil(ctx context.Context, agent string, timeout
 		if done(res) {
 			return res, nil
 		}
-		if fin, werr := s.parkUntilChange(ctx, waitCtx, ticker.C, agent, probe, win, ws); fin {
+		if fin, werr := s.parkUntilChange(ctx, waitCtx, ticker, agent, probe, win, ws); fin {
 			if werr != nil {
 				return InboxResult{}, werr
 			}

@@ -40,6 +40,58 @@ func (s *InboxService) InboxReadWait(ctx context.Context, agent string, timeout 
 	})
 }
 
+// InboxWaiterAfter is the optional store capability of a wait that ends only for
+// an event past a given seq (MTIX-339.1). The sqlite store provides it.
+type InboxWaiterAfter interface {
+	InboxWaitAfter(ctx context.Context, agent string, after int64, timeout time.Duration) ([]sqlite.InboxEvent, error)
+}
+
+// InboxReadWaitAfter is InboxReadWait that ends only for an eligible event with
+// a seq above after (MTIX-339.1, FR-19.4). An event the caller already holds and
+// has not acked stays eligible and would end InboxReadWait at once; a caller that
+// tracks the highest seq it was given (the channel source) parks here until a NEW
+// event arrives, on the same change-token park, so the tight loop is gone. With
+// a wake policy (the shipped channel path) a holder keeps the 2 s full-read
+// floor, about 30 reads a minute whatever the board size; without a policy the
+// wait parks with no read while the database is unchanged. A held event never
+// ends this wait. Timeout and error
+// semantics are InboxReadWait's; after = 0 ends for any eligible event.
+func (s *InboxService) InboxReadWaitAfter(ctx context.Context, agent string, after int64, timeout time.Duration, opt InboxReadOptions) (InboxResult, error) {
+	if s.reader == nil || timeout < 0 {
+		return InboxResult{}, wrapAPIOperation("wait inbox", model.ErrInvalidInput)
+	}
+	if s.policy.Eligibility == nil {
+		return s.waitUnpoliciedAfter(ctx, agent, after, timeout)
+	}
+	defer s.registerParked(ctx, agent)()
+	return s.InboxReadUntil(ctx, agent, timeout, opt, func(res InboxResult) bool {
+		for _, e := range res.Events {
+			if e.Seq > after {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// waitUnpoliciedAfter is the no-policy wait past a seq: the store's own
+// InboxWaitAfter when it has one, else its plain wait (MTIX-339.1).
+func (s *InboxService) waitUnpoliciedAfter(ctx context.Context, agent string, after int64, timeout time.Duration) (InboxResult, error) {
+	aw, ok := s.reader.(InboxWaiterAfter)
+	if !ok {
+		return s.waitUnpolicied(ctx, agent, timeout)
+	}
+	events, err := aw.InboxWaitAfter(ctx, agent, after, timeout)
+	if err != nil {
+		return InboxResult{}, err
+	}
+	res := emptyInboxResult()
+	if events != nil {
+		res.Events = inboxEvents(events)
+	}
+	return res, nil
+}
+
 // InboxReadUntil is the parked wait loop shared by the policy wait and the
 // Claude hook waiter (MTIX-328, FR-19.4): it reads, asks done whether the result ends
 // the wait, and otherwise parks on the change token (see parkUntilChange)
@@ -128,7 +180,14 @@ func NewPolicyInboxReader(svc *InboxService) *PolicyInboxReader { return &Policy
 
 // InboxWait returns only the events the policy allows; held events are dropped.
 func (r *PolicyInboxReader) InboxWait(ctx context.Context, agent string, timeout time.Duration) ([]sqlite.InboxEvent, error) {
-	res, err := r.svc.InboxReadWait(ctx, agent, timeout, InboxReadOptions{})
+	return r.InboxWaitAfter(ctx, agent, 0, timeout)
+}
+
+// InboxWaitAfter is InboxWait that ends only for an allowed event with a seq
+// above after, so the channel source does not wake for an event it already
+// delivered (MTIX-339.1, FR-19.4).
+func (r *PolicyInboxReader) InboxWaitAfter(ctx context.Context, agent string, after int64, timeout time.Duration) ([]sqlite.InboxEvent, error) {
+	res, err := r.svc.InboxReadWaitAfter(ctx, agent, after, timeout, InboxReadOptions{})
 	if err != nil {
 		return nil, err
 	}

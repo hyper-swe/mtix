@@ -421,10 +421,16 @@ pasting them into a shell in another project.
 
 Read and ack with the same board selection: run the displayed commands as
 printed, keeping the `-C` word, even from another repository that has its own
-`.mtix`. If `mtix inbox ack` reports that a seq is outside the journal, the ack
-checked a different board from the one you read; the error names the board it
-checked. Re-run the ack on the board you read from with
-`mtix -C <board> inbox ack <seq> --agent <id>`; never ack that seq on another board.
+`.mtix`. Each CLI listing (plain, context and prompt) names the project it read
+from once, as a `project:` line; `mtix inbox --json` adds a `project` field to
+every element, and `mtix inbox ack --json` prints one too. An empty JSON read is
+the bare array `[]` and carries none; read it from the same project you intend
+to ack in. If `mtix inbox ack` reports that a seq is outside the journal, the
+ack ran in a different project from the one you read; the error prints
+`project checked: <root> (.mtix: <root>/.mtix)` and says the seq may belong to
+another project. Re-run the ack on the project you read from with
+`mtix -C <project> inbox ack <seq> --agent <id>`, taking `<project>` from the
+`project:` line; never ack that seq in another project.
 
 Envelope caps are unlimited by default. An operator may set nonnegative integer
 `max_events`, `max_body_bytes` and `max_total_bytes` in the `data` object of the

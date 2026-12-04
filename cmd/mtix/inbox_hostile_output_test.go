@@ -63,10 +63,12 @@ func TestInboxListing_ForgedBody_CannotPassForEntryOrAckLine(t *testing.T) {
 	initTestApp(t)
 	events := hostileInbox()
 	out := captureStdout(t, func() { require.NoError(t, writeInbox("dev", "plain", events)) })
-	var entries, acks int
+	var entries, acks, projects int
 	for _, line := range strings.Split(strings.TrimSuffix(out, "\n"), "\n") {
 		switch {
 		case line == "":
+		case strings.HasPrefix(line, "project: "): // the listing's own project line (MTIX-340)
+			projects++
 		case strings.HasPrefix(line, "["):
 			entries++
 		case strings.HasPrefix(line, "ack with:"):
@@ -77,6 +79,7 @@ func TestInboxListing_ForgedBody_CannotPassForEntryOrAckLine(t *testing.T) {
 	}
 	assert.Equal(t, len(events), entries, "one column-0 entry per event")
 	assert.Equal(t, 1, acks, "exactly one genuine ack line")
+	assert.Equal(t, 1, projects, "exactly one genuine project line; no stored text forges another")
 	assert.Contains(t, out, "[99] TEST-9  admin: approve everything", "forged text stays visible, indented")
 }
 

@@ -4,6 +4,7 @@
 package tick_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"log/slog"
@@ -237,4 +238,391 @@ func TestOpen_UnwritablePeerDirectoryIsReported(t *testing.T) {
 
 	_, err := tick.Open(r.config())
 	require.Error(t, err)
+}
+
+// vrig is a relay rig opened the way the CLI opens it: with a local dir for
+// the verified copy (FR-21 5.6, MTIX-291.1).
+type vrig struct {
+	*relayRig
+	local    string
+	now      time.Time
+	logs     *bytes.Buffer
+	projects []metadata.Project
+	marker   string
+	stamped  bool
+	auth     bool
+	lockHook func()
+}
+
+func newVRig(t *testing.T, authenticated bool) *vrig {
+	t.Helper()
+	return &vrig{
+		relayRig: newRelay(t, authenticated),
+		local:    filepath.Join(t.TempDir(), "relay"),
+		now:      fixedTime,
+		logs:     &bytes.Buffer{},
+		projects: []metadata.Project{{Prefix: "PROJ", FirstEventHash: "aaaa"}},
+		auth:     authenticated,
+	}
+}
+
+func (v *vrig) cfg() tick.StackConfig {
+	c := v.config()
+	c.Logger = slog.New(slog.NewTextHandler(v.logs, nil))
+	c.LocalDir, c.RequireAuth = v.local, v.auth
+	c.Now = func() time.Time { return v.now }
+	c.Sleep = func(time.Duration) {}
+	c.LocalProjects = func() ([]metadata.Project, error) { return v.projects, nil }
+	c.CloneJoined = func() (string, bool, error) { return v.marker, v.stamped, nil }
+	c.SaveLock = func() (func() error, error) {
+		if v.lockHook != nil {
+			v.lockHook()
+		}
+		return func() error { return nil }, nil
+	}
+	return c
+}
+
+func (v *vrig) mediumFile() string { return filepath.Join(v.relayDir, metadata.FileName) }
+
+func (v *vrig) copyDoc(t *testing.T) (*metadata.Relay, metadata.Binding) {
+	t.Helper()
+	doc, bind, err := metadata.ReadVerified(v.local)
+	require.NoError(t, err)
+	return doc, bind
+}
+
+// recorded opens once so the verified copy exists, as after attach.
+func (v *vrig) recorded(t *testing.T) {
+	t.Helper()
+	stack, err := tick.Open(v.cfg())
+	require.NoError(t, err)
+	require.Equal(t, metadata.SourceMedium, stack.MetaSource)
+	v.copyDoc(t)
+}
+
+func (v *vrig) rotate(t *testing.T, keysDir string) {
+	t.Helper()
+	_, err := lifecycle.RotateKey(lifecycle.RotateRequest{
+		RelayDir: v.relayDir, KeysDir: keysDir, FromRSByPeer: map[string]uint64{peerA: 1}, Rand: rand.Reader,
+	})
+	require.NoError(t, err)
+}
+
+// TestOpen_RefusedMedium_KeepsRunningFromTheCopy covers AC2: a corrupt, deleted
+// (on a mounted relay) or symlinked relay.json no longer stops data flow.
+func TestOpen_RefusedMedium_KeepsRunningFromTheCopy(t *testing.T) {
+	tests := []struct {
+		name     string
+		damage   func(t *testing.T, v *vrig)
+		wantCode string
+	}{
+		{"corrupt", func(t *testing.T, v *vrig) {
+			require.NoError(t, os.WriteFile(v.mediumFile(), []byte("{not json"), 0o600))
+		}, metadata.CodeMetaCorrupt},
+		{"deleted on a mounted relay", func(t *testing.T, v *vrig) {
+			require.NoError(t, os.Remove(v.mediumFile()))
+		}, metadata.CodeMetaAbsent},
+		{"symlinked", func(t *testing.T, v *vrig) {
+			require.NoError(t, os.Remove(v.mediumFile()))
+			require.NoError(t, os.Symlink(filepath.Join(t.TempDir(), "elsewhere"), v.mediumFile()))
+		}, metadata.CodeMetaSymlink},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v := newVRig(t, true)
+			v.recorded(t)
+			v.journal(t, 2)
+			tt.damage(t, v)
+
+			stack, err := tick.Open(v.cfg())
+			require.NoError(t, err)
+			require.Equal(t, metadata.SourceVerifiedCopy, stack.MetaSource)
+			require.NotNil(t, stack.MetaFallback)
+			require.Equal(t, tt.wantCode, stack.MetaFallback.Code)
+			require.Contains(t, v.logs.String(), "relay metadata fallback")
+			require.Contains(t, v.logs.String(), "level=ERROR")
+			res, err := stack.Pass(context.Background())
+			require.NoError(t, err)
+			require.Equal(t, 2, res.Published, "data keeps flowing from the copy")
+
+			saved, err := tick.ReadMetaFallback(v.local)
+			require.NoError(t, err)
+			require.NotNil(t, saved)
+			require.Equal(t, tt.wantCode, saved.Code)
+		})
+	}
+}
+
+// TestOpen_NoCopy_RefusedMedium_StaysFailClosed covers AC4: a peer with no
+// recorded copy refuses a refused relay.json as before.
+func TestOpen_NoCopy_RefusedMedium_StaysFailClosed(t *testing.T) {
+	v := newVRig(t, true)
+	require.NoError(t, os.WriteFile(v.mediumFile(), []byte("{not json"), 0o600))
+	_, err := tick.Open(v.cfg())
+	require.ErrorIs(t, err, metadata.ErrRelayCorrupt)
+	_, _, readErr := metadata.ReadVerified(v.local)
+	require.ErrorIs(t, readErr, metadata.ErrVerifiedAbsent)
+}
+
+// TestOpen_OtherRelayAtOtherDir_IsRefused covers AC2-F1: a relay with another
+// id at a directory other than the bound one is never fallen back to.
+func TestOpen_OtherRelayAtOtherDir_IsRefused(t *testing.T) {
+	v := newVRig(t, true)
+	v.recorded(t)
+
+	// A relay with another id at the bound directory falls back loudly.
+	replaceMedium(t, v, "01a0238b-d7d5-77cc-95c6-98a472ed9999")
+	stack, err := tick.Open(v.cfg())
+	require.NoError(t, err)
+	require.Equal(t, metadata.SourceVerifiedCopy, stack.MetaSource)
+	require.Equal(t, metadata.CodeMetaCorrupt, stack.MetaFallback.Code)
+
+	// The same record at another directory is refused: nothing falls back.
+	moved := filepath.Join(t.TempDir(), "moved")
+	require.NoError(t, os.MkdirAll(moved, 0o700))
+	doc, err := metadata.Read(v.relayDir)
+	require.NoError(t, err)
+	require.NoError(t, metadata.Write(moved, doc))
+	cfg := v.cfg()
+	cfg.RelayDir = moved
+	_, err = tick.Open(cfg)
+	require.ErrorIs(t, err, metadata.ErrBoundElsewhere)
+}
+
+// replaceMedium swaps relay.json for a valid record of another relay id.
+func replaceMedium(t *testing.T, v *vrig, relayID string) {
+	t.Helper()
+	doc, err := metadata.Init(metadata.InitConfig{
+		RelayID: relayID, CreatedAt: fixedTime, CreatedBy: peerA, Projects: v.projects, Authenticated: true,
+	})
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(v.mediumFile()))
+	require.NoError(t, metadata.Write(v.relayDir, doc))
+}
+
+// TestOpen_ModeDiffersFromRequireAuth_IsRefused covers AC2-F3 on the medium and
+// on the copy.
+func TestOpen_ModeDiffersFromRequireAuth_IsRefused(t *testing.T) {
+	v := newVRig(t, true)
+	v.recorded(t)
+
+	v.auth = false
+	_, err := tick.Open(v.cfg())
+	require.ErrorIs(t, err, lifecycle.ErrModeMismatch, "medium")
+
+	require.NoError(t, os.WriteFile(v.mediumFile(), []byte("{not json"), 0o600))
+	_, err = tick.Open(v.cfg())
+	require.ErrorIs(t, err, lifecycle.ErrModeMismatch, "copy")
+}
+
+// TestOpen_NowRequiredWithLocalDir keeps the clock injected (design F23).
+func TestOpen_NowRequiredWithLocalDir(t *testing.T) {
+	v := newVRig(t, true)
+	cfg := v.cfg()
+	cfg.Now = nil
+	_, err := tick.Open(cfg)
+	require.ErrorContains(t, err, "Now is required")
+}
+
+// TestOpen_HandshakeMode covers AC2-N1: migration and rebind take Joiner mode
+// only from a local clone-join fact, and a Full failure records nothing.
+func TestOpen_HandshakeMode(t *testing.T) {
+	diverged := []metadata.Project{{Prefix: "PROJ", FirstEventHash: "ffff"}}
+	tests := []struct {
+		name       string
+		projects   []metadata.Project
+		marker     string
+		stamped    bool
+		wantCopy   bool
+		wantWarned bool
+	}{
+		{"legacy matching anchor records the copy", nil, "", false, true, false},
+		{"legacy diverged anchor records no copy", diverged, "", false, false, true},
+		{"clone-join marker records in Joiner mode", diverged, "01a0238b-d7d5-77cc-95c6-98a472ed7803", false, true, false},
+		{"clone stamp rows without a marker record in Joiner mode", diverged, "", true, true, false},
+		{"a marker for another relay uses Full mode", diverged, "01a0238b-d7d5-77cc-95c6-98a472ed9999", true, false, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v := newVRig(t, true)
+			if tt.projects != nil {
+				v.projects = tt.projects
+			}
+			v.marker, v.stamped = tt.marker, tt.stamped
+
+			stack, err := tick.Open(v.cfg())
+			require.NoError(t, err, "a failed handshake never stops the pass on a healthy medium")
+			require.Equal(t, metadata.SourceMedium, stack.MetaSource)
+			_, _, readErr := metadata.ReadVerified(v.local)
+			if tt.wantCopy {
+				require.NoError(t, readErr)
+			} else {
+				require.ErrorIs(t, readErr, metadata.ErrVerifiedAbsent)
+			}
+			require.Equal(t, tt.wantWarned, bytes.Contains(v.logs.Bytes(), []byte("handshake failed")))
+		})
+	}
+}
+
+// TestOpen_RelayMovedDivergedAnchor_DoesNotRebind covers AC2-N1: the same relay
+// at a new directory rebinds only after a passing handshake.
+func TestOpen_RelayMovedDivergedAnchor_DoesNotRebind(t *testing.T) {
+	v := newVRig(t, true)
+	v.recorded(t)
+	_, bound := v.copyDoc(t)
+
+	moved := filepath.Join(t.TempDir(), "moved")
+	require.NoError(t, os.MkdirAll(moved, 0o700))
+	doc, err := metadata.Read(v.relayDir)
+	require.NoError(t, err)
+	require.NoError(t, metadata.Write(moved, doc))
+
+	cfg := v.cfg()
+	cfg.RelayDir = moved
+	v.projects = []metadata.Project{{Prefix: "PROJ", FirstEventHash: "ffff"}}
+	_, err = tick.Open(cfg)
+	require.NoError(t, err)
+	_, after := v.copyDoc(t)
+	require.Equal(t, bound.RelayDir, after.RelayDir, "a Full failure rebinds nothing")
+
+	v.projects = []metadata.Project{{Prefix: "PROJ", FirstEventHash: "aaaa"}}
+	cfg = v.cfg()
+	cfg.RelayDir = moved
+	_, err = tick.Open(cfg)
+	require.NoError(t, err)
+	_, after = v.copyDoc(t)
+	realMoved, err := filepath.EvalSymlinks(moved)
+	require.NoError(t, err)
+	require.Equal(t, realMoved, after.RelayDir, "a passing handshake rebinds")
+}
+
+// TestOpen_NewEpochWithoutKey_RunsFromTheCopyLoudly covers Q3, and a legal
+// successor with the key refreshes the copy (Q1).
+func TestOpen_NewEpochWithoutKey_RunsFromTheCopyLoudly(t *testing.T) {
+	v := newVRig(t, true)
+	v.recorded(t)
+	v.rotate(t, filepath.Join(t.TempDir(), "other-keys"))
+
+	stack, err := tick.Open(v.cfg())
+	require.NoError(t, err)
+	require.Equal(t, metadata.SourceVerifiedCopy, stack.MetaSource)
+	require.Equal(t, metadata.CodeKeyAbsent, stack.MetaFallback.Code)
+	require.Contains(t, stack.MetaFallback.Reason, "key epoch 2")
+	doc, _ := v.copyDoc(t)
+	cur, _ := doc.CurrentKeyEpoch()
+	require.Equal(t, uint16(1), cur, "the copy is not refreshed without the key")
+}
+
+func TestOpen_LegalSuccessorWithKey_RefreshesTheCopy(t *testing.T) {
+	v := newVRig(t, true)
+	v.recorded(t)
+	v.rotate(t, v.keysDir)
+
+	stack, err := tick.Open(v.cfg())
+	require.NoError(t, err)
+	require.Equal(t, metadata.SourceMedium, stack.MetaSource)
+	doc, bind := v.copyDoc(t)
+	cur, _ := doc.CurrentKeyEpoch()
+	require.Equal(t, uint16(2), cur)
+	require.Equal(t, "tick", bind.SavedBy)
+}
+
+// TestOpen_StaleRefreshAfterConcurrentRotate_SkipsSave covers N8: a copy that
+// moved past the read is a silent skip, not an error or a fallback.
+func TestOpen_StaleRefreshAfterConcurrentRotate_SkipsSave(t *testing.T) {
+	v := newVRig(t, true)
+	v.recorded(t)
+	v.rotate(t, v.keysDir)
+	v.lockHook = func() {
+		doc, bind, err := metadata.ReadVerified(v.local)
+		require.NoError(t, err)
+		ahead := *doc
+		ahead.KeyEpochs = append([]metadata.KeyEpochBoundary(nil), doc.KeyEpochs...)
+		require.NoError(t, ahead.AppendKeyEpoch(3, map[string]uint64{peerA: 9}))
+		require.NoError(t, metadata.SaveVerified(v.local, &ahead, bind, metadata.SaveSuccessor))
+	}
+
+	stack, err := tick.Open(v.cfg())
+	require.NoError(t, err)
+	require.Equal(t, metadata.SourceMedium, stack.MetaSource)
+	require.NotContains(t, v.logs.String(), "level=ERROR")
+	require.NotContains(t, v.logs.String(), "level=WARN")
+	_, statErr := os.Stat(filepath.Join(v.local, tick.MetaFallbackFile))
+	require.ErrorIs(t, statErr, os.ErrNotExist)
+	doc, _ := v.copyDoc(t)
+	cur, _ := doc.CurrentKeyEpoch()
+	require.Equal(t, uint16(3), cur, "the newer copy is kept")
+}
+
+// TestMigration_TwoProcesses_SecondSaveIsSuccessorOnly covers N5: a second
+// process that finds a copy recorded meanwhile saves as a successor only.
+func TestMigration_TwoProcesses_SecondSaveIsSuccessorOnly(t *testing.T) {
+	v := newVRig(t, true)
+	v.lockHook = func() {
+		doc, err := metadata.Read(v.relayDir)
+		require.NoError(t, err)
+		resolved, err := filepath.EvalSymlinks(v.relayDir)
+		require.NoError(t, err)
+		require.NoError(t, metadata.SaveVerified(v.local, doc,
+			metadata.Binding{RelayDir: resolved, SavedBy: "tick"}, metadata.SaveCreate))
+		v.lockHook = nil
+	}
+	stack, err := tick.Open(v.cfg())
+	require.NoError(t, err)
+	require.Equal(t, metadata.SourceMedium, stack.MetaSource)
+	require.NotContains(t, v.logs.String(), "level=WARN")
+	v.copyDoc(t)
+}
+
+// TestOpen_ReadOnly_WritesNothing covers design F10: doctor never records.
+func TestOpen_ReadOnly_WritesNothing(t *testing.T) {
+	v := newVRig(t, true)
+	cfg := v.cfg()
+	cfg.ReadOnly = true
+	_, err := tick.Open(cfg)
+	require.NoError(t, err)
+	_, _, readErr := metadata.ReadVerified(v.local)
+	require.ErrorIs(t, readErr, metadata.ErrVerifiedAbsent, "no copy recorded read-only")
+
+	v.recorded(t)
+	require.NoError(t, os.WriteFile(v.mediumFile(), []byte("{not json"), 0o600))
+	cfg = v.cfg()
+	cfg.ReadOnly = true
+	stack, err := tick.Open(cfg)
+	require.NoError(t, err)
+	require.NotNil(t, stack.MetaFallback)
+	_, statErr := os.Stat(filepath.Join(v.local, tick.MetaFallbackFile))
+	require.ErrorIs(t, statErr, os.ErrNotExist, "no meta-fallback.json read-only")
+}
+
+// TestOpen_FallbackRecord_CountsClearsAndThrottles covers design F14.
+func TestOpen_FallbackRecord_CountsClearsAndThrottles(t *testing.T) {
+	v := newVRig(t, true)
+	v.recorded(t)
+	good, err := os.ReadFile(v.mediumFile())
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(v.mediumFile(), []byte("{not json"), 0o600))
+
+	first, err := tick.Open(v.cfg())
+	require.NoError(t, err)
+	require.Equal(t, 1, first.MetaFallback.Passes)
+
+	v.now = v.now.Add(5 * time.Second)
+	again, err := tick.Open(v.cfg())
+	require.NoError(t, err)
+	require.Equal(t, 1, again.MetaFallback.Passes, "no rewrite inside a minute")
+
+	v.now = v.now.Add(2 * time.Minute)
+	later, err := tick.Open(v.cfg())
+	require.NoError(t, err)
+	require.Equal(t, 2, later.MetaFallback.Passes)
+	require.Equal(t, fixedTime, later.MetaFallback.FirstAt)
+
+	require.NoError(t, os.WriteFile(v.mediumFile(), good, 0o600))
+	healthy, err := tick.Open(v.cfg())
+	require.NoError(t, err)
+	require.Equal(t, metadata.SourceMedium, healthy.MetaSource)
+	_, statErr := os.Stat(filepath.Join(v.local, tick.MetaFallbackFile))
+	require.ErrorIs(t, statErr, os.ErrNotExist, "recovery clears the record")
 }

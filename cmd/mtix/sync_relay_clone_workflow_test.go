@@ -60,6 +60,7 @@ func TestRunRelayCloneImport_WorkflowConflict_RefusesThenResolves(t *testing.T) 
 				Positions: map[string]uint64{"0123456789abcdef": 1},
 			})
 			require.NoError(t, err)
+			writeCloneRelayRecord(t, relayDir)
 			var stderr bytes.Buffer
 			cmd := &cobra.Command{Use: "clone"}
 			cmd.SetErr(&stderr)

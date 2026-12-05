@@ -48,6 +48,11 @@ func initCommandRelay(t *testing.T, authenticated bool) string {
 	_, _, err := relayCommandOutput(newRelayInitCmd(), args...)
 	require.NoError(t, err)
 	setDiagnosticConfig(t, "sync.relay.dir", dir)
+	if !authenticated {
+		// Every peer of an unauthenticated relay sets this; a pass refuses a
+		// record whose mode differs from it (FR-21 5.6, MTIX-291.1).
+		setDiagnosticConfig(t, "sync.relay.require_auth", "false")
+	}
 	return dir
 }
 

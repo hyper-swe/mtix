@@ -53,6 +53,9 @@ func runRelayPhase(ctx context.Context, stderr io.Writer) error {
 		fmt.Fprintf(stderr, "mtix daemon: relay unavailable: %s\n", err)
 		return fmt.Errorf("%w: open: %w", errRelayPass, err)
 	}
+	if opened, ok := stack.(*tick.Stack); ok {
+		printRelayMetaFallback(stderr, opened) // FR-21 5.6: loud while relay.json is refused
+	}
 	res, passErr := stack.Pass(ctx)
 	if passErr != nil {
 		fmt.Fprintf(stderr, "mtix daemon: relay pass: %s\n", passErr)

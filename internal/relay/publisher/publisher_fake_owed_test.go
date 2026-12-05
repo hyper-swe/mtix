@@ -18,9 +18,15 @@ func (f *fakeJournal) RelayOrderSubjects(context.Context, []string) (map[string]
 	return map[string]sqlite.RelayOrderEvent{}, nil
 }
 
+func (f *fakeJournal) RelayRootTasks(context.Context, int64, int64) (map[string]bool, error) {
+	return map[string]bool{}, nil
+}
+
 func (f *fakeJournal) MarkRelayFramingHeld(context.Context, int64, []sqlite.RelayOwedRow) error {
 	return nil
 }
+
+func (f *fakeJournal) HasRelayOwed(context.Context) (bool, error) { return false, nil }
 
 func (f *fakeJournal) ReadRelayOwed(context.Context) ([]sqlite.RelayOwedRow, error) { return nil, nil }
 

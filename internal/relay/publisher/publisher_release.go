@@ -52,6 +52,9 @@ func (r releasePlan) empty() bool { return len(r.recorded) == 0 && len(r.next) =
 func (p *Publisher) planRelease(ctx context.Context, pos sqlite.RelayPushPosition, b orderBatch, gated bool,
 ) (releasePlan, error) {
 	var plan releasePlan
+	if b.owedEmpty {
+		return plan, nil // the batch decision found relay_owed empty
+	}
 	owed, err := p.cfg.Journal.ReadRelayOwed(ctx)
 	if err != nil || len(owed) == 0 {
 		return plan, err
@@ -121,7 +124,10 @@ func (p *Publisher) releasable(ctx context.Context, pos sqlite.RelayPushPosition
 	for _, r := range recorded {
 		released[r.Event.EventID] = true
 	}
-	var release, retire []string
+	// The ID lists carry a name of their own: the event-id guard follows
+	// names within the package, so a list named release would taint every
+	// release func() the lock code calls.
+	var releaseIDs, retireIDs []string
 	for _, r := range held {
 		ev, ok := subjects[r.EventID]
 		if !ok {
@@ -129,17 +135,17 @@ func (p *Publisher) releasable(ctx context.Context, pos sqlite.RelayPushPosition
 		}
 		switch releaseVerdict(r, ev, pos.Seq, released) {
 		case verdictRetire:
-			retire = append(retire, r.EventID)
+			retireIDs = append(retireIDs, r.EventID)
 		case verdictRelease:
-			release = append(release, r.EventID)
+			releaseIDs = append(releaseIDs, r.EventID)
 			released[r.EventID] = true
 		case verdictHold:
 		}
 	}
-	if err := p.cfg.Journal.RetireRelayOwed(ctx, retire); err != nil {
+	if err := p.cfg.Journal.RetireRelayOwed(ctx, retireIDs); err != nil {
 		return nil, err
 	}
-	return p.cfg.Journal.ReadRelayJournalEvents(ctx, release)
+	return p.cfg.Journal.ReadRelayJournalEvents(ctx, releaseIDs)
 }
 
 type releaseDecision int

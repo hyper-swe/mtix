@@ -105,6 +105,17 @@ func recordRelayHeld(ctx context.Context, tx *sql.Tx, r RelayOwedRow) error {
 	return nil
 }
 
+// HasRelayOwed reports whether relay_owed holds any row (FR-21 §6.2): a pass
+// over an empty table has nothing to record, clear or release.
+func (s *Store) HasRelayOwed(ctx context.Context) (bool, error) {
+	var has bool
+	// One probe of the table's rowid b-tree; the table is local meta and small.
+	if err := s.readDB.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM relay_owed)`).Scan(&has); err != nil {
+		return false, fmt.Errorf("check relay owed: %w", err)
+	}
+	return has, nil
+}
+
 // ReadRelayOwed returns every owed row in journal order, with whether its
 // event was authored on another machine.
 func (s *Store) ReadRelayOwed(ctx context.Context) ([]RelayOwedRow, error) {

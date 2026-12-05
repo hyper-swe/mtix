@@ -28,6 +28,28 @@ import (
 type orderBatch struct {
 	rows []sqlite.RelayJournalEvent
 	last int64
+
+	// owedEmpty is set only when the pass saw relay_owed empty after it
+	// decided the batch, so the release plan need not read it again.
+	owedEmpty bool
+}
+
+// recordHeld makes the batch's decision durable before the append (FR-21
+// §6.2): one transaction raises the published mark and records the held rows.
+// A batch that holds nothing, over a relay_owed that is empty, has nothing to
+// record and nothing stale to clear (the mark was raised to the batch bound by
+// MarkRelayFraming), so it opens no transaction and reports owedEmpty.
+func (p *Publisher) recordHeld(ctx context.Context, through int64, held []sqlite.RelayOwedRow) (owedEmpty bool, err error) {
+	if len(held) == 0 {
+		owed, owedErr := p.cfg.Journal.HasRelayOwed(ctx)
+		if owedErr != nil {
+			return false, owedErr
+		}
+		if !owed {
+			return true, nil
+		}
+	}
+	return false, p.cfg.Journal.MarkRelayFramingHeld(ctx, through, held)
 }
 
 // passWriter is the writer of one pass and what its segment holds.
@@ -82,7 +104,7 @@ func (p *Publisher) decideBatch(ctx context.Context, rows []sqlite.RelayJournalE
 		ids[i] = r.Event.EventID
 		inBatch[r.Event.EventID] = true
 	}
-	subjects, err := p.cfg.Journal.RelayOrderSubjects(ctx, ids)
+	subjects, err := p.orderSubjects(ctx, rows, ids, cursor)
 	if err != nil {
 		return nil, nil, fmt.Errorf("decide the relay publish order: %w", err)
 	}
@@ -116,6 +138,47 @@ func (p *Publisher) decideBatch(ctx context.Context, rows []sqlite.RelayJournalE
 		held = append(held, row)
 	}
 	return publish, held, nil
+}
+
+// orderSubjects reads what the order decision needs of the batch's rows, except
+// for the creations of tasks on the board under no parent: such an event has
+// one line, the task itself, whose creation is the event, so it is never owed
+// and its lines are not read (an id missing from the result is framed, as an
+// id with no sync_events row is). The common batch is made of such creations,
+// and reading the lines of each costs several times what framing it does.
+// after is the cursor the batch was read from; the rows are in journal order.
+func (p *Publisher) orderSubjects(ctx context.Context, rows []sqlite.RelayJournalEvent, ids []string, after int64,
+) (map[string]sqlite.RelayOrderEvent, error) {
+	if !anyCreation(rows) {
+		return p.cfg.Journal.RelayOrderSubjects(ctx, ids)
+	}
+	// One read of the journal range the batch covers, no list of ids.
+	roots, err := p.cfg.Journal.RelayRootTasks(ctx, after, rows[len(rows)-1].Seq)
+	if err != nil {
+		return nil, fmt.Errorf("read the root tasks of the batch: %w", err)
+	}
+	rest := make([]string, 0, len(ids))
+	for i, r := range rows {
+		if !isCreation(r) || !roots[r.Event.UID] {
+			rest = append(rest, ids[i])
+		}
+	}
+	return p.cfg.Journal.RelayOrderSubjects(ctx, rest)
+}
+
+// isCreation reports a creation event that names its task by uid.
+func isCreation(r sqlite.RelayJournalEvent) bool {
+	return r.Event.OpType == model.OpCreateNode && r.Event.UID != ""
+}
+
+// anyCreation reports whether one of rows is a creation (isCreation).
+func anyCreation(rows []sqlite.RelayJournalEvent) bool {
+	for _, r := range rows {
+		if isCreation(r) {
+			return true
+		}
+	}
+	return false
 }
 
 // orderVerdict says whether row is owed under the framed test and, if so,

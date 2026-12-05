@@ -83,8 +83,10 @@ type Journal interface {
 	// creation before them are held, released into a fresh segment once it
 	// is, and committed under the publisher epoch.
 	RelayOrderSubjects(ctx context.Context, eventIDs []string) (map[string]sqlite.RelayOrderEvent, error)
+	RelayRootTasks(ctx context.Context, after, upTo int64) (map[string]bool, error)
 	MarkRelayFramingHeld(ctx context.Context, upTo int64, held []sqlite.RelayOwedRow) error
 	ReadRelayOwed(ctx context.Context) ([]sqlite.RelayOwedRow, error)
+	HasRelayOwed(ctx context.Context) (bool, error)
 	ReadRelayJournalEvents(ctx context.Context, eventIDs []string) ([]sqlite.RelayJournalEvent, error)
 	MarkRelayReleasing(ctx context.Context, eventIDs []string) error
 	RetireRelayOwed(ctx context.Context, eventIDs []string) error
@@ -396,10 +398,11 @@ func (p *Publisher) readAndMark(ctx context.Context, after int64) (orderBatch, e
 	if err != nil {
 		return none, err
 	}
-	if err := p.cfg.Journal.MarkRelayFramingHeld(ctx, rows[n-1].Seq, held); err != nil {
+	owedEmpty, err := p.recordHeld(ctx, rows[n-1].Seq, held)
+	if err != nil {
 		return none, err
 	}
-	return orderBatch{rows: publish, last: rows[n-1].Seq}, nil
+	return orderBatch{rows: publish, last: rows[n-1].Seq, owedEmpty: owedEmpty}, nil
 }
 
 // verifyTail is the FR-21 §5.7 startup check, run once per run before

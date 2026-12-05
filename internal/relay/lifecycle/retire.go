@@ -22,21 +22,30 @@ import (
 // It is idempotent. Retiring an already-retired peer is a no-op rather
 // than an error, so an operator re-running the command after an
 // interrupted session is not punished for it.
-func RetirePeer(relayDir, peerID string) error {
+//
+// prior is this peer's verified copy (MTIX-291.1, FR-21 5.6), read by the
+// caller under relay-verified.lock. When non-nil the medium record must be
+// a legal successor of it before anything is written. The record now on the
+// medium is returned, also on the idempotent no-op branch, so the caller
+// can save it as the new copy.
+func RetirePeer(relayDir, peerID string, prior *metadata.Relay) (*metadata.Relay, error) {
 	if !peerid.Valid(peerID) {
-		return fmt.Errorf("retire peer: peer id %q is malformed", peerID)
+		return nil, fmt.Errorf("retire peer: peer id %q is malformed", peerID)
 	}
-	doc, err := metadata.Read(relayDir)
+	doc, err := readChecked(relayDir, prior)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for _, p := range doc.RetiredPeers {
 		if p == peerID {
-			return nil
+			return doc, nil
 		}
 	}
 	doc.RetiredPeers = append(doc.RetiredPeers, peerID)
-	return metadata.Rewrite(relayDir, doc)
+	if err := metadata.Rewrite(relayDir, doc); err != nil {
+		return nil, err
+	}
+	return doc, nil
 }
 
 // RejoinPeer clears a peer's retirement (FR-21 §6.7).
@@ -47,14 +56,15 @@ func RetirePeer(relayDir, peerID string) error {
 // and then hold nothing forever — publishing real work while every
 // writer ignored its acks and pruned history it still needed.
 //
-// Idempotent: rejoining a peer that was never retired is a no-op.
-func RejoinPeer(relayDir, peerID string) error {
+// Idempotent: rejoining a peer that was never retired is a no-op. prior
+// and the returned record behave as for RetirePeer.
+func RejoinPeer(relayDir, peerID string, prior *metadata.Relay) (*metadata.Relay, error) {
 	if !peerid.Valid(peerID) {
-		return fmt.Errorf("rejoin peer: peer id %q is malformed", peerID)
+		return nil, fmt.Errorf("rejoin peer: peer id %q is malformed", peerID)
 	}
-	doc, err := metadata.Read(relayDir)
+	doc, err := readChecked(relayDir, prior)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	kept := make([]string, 0, len(doc.RetiredPeers))
 	for _, p := range doc.RetiredPeers {
@@ -63,10 +73,28 @@ func RejoinPeer(relayDir, peerID string) error {
 		}
 	}
 	if len(kept) == len(doc.RetiredPeers) {
-		return nil
+		return doc, nil
 	}
 	doc.RetiredPeers = kept
-	return metadata.Rewrite(relayDir, doc)
+	if err := metadata.Rewrite(relayDir, doc); err != nil {
+		return nil, err
+	}
+	return doc, nil
+}
+
+// readChecked reads the medium record and, when prior is set, refuses a
+// record that is not a legal successor of it.
+func readChecked(relayDir string, prior *metadata.Relay) (*metadata.Relay, error) {
+	doc, err := metadata.Read(relayDir)
+	if err != nil {
+		return nil, err
+	}
+	if prior != nil {
+		if err := prior.CheckSuccessor(doc); err != nil {
+			return nil, err
+		}
+	}
+	return doc, nil
 }
 
 // RetiredSet renders a relay's retirement roster in the shape the

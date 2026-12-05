@@ -53,7 +53,8 @@ func TestRelayCloneExport_PeerPositions_PersistsSnapshotAndPrivacyAdvice(t *test
 
 func TestRelayCloneImport_NewestSnapshot_AdvancesPositionsAndClearsRetirement(t *testing.T) {
 	dir := initCommandRelay(t, true)
-	require.NoError(t, lifecycle.RetirePeer(dir, diagnosticSelf))
+	_, retireErr := lifecycle.RetirePeer(dir, diagnosticSelf, nil)
+	require.NoError(t, retireErr)
 	// Export two snapshots at fixed, distinct timestamps; selection depends
 	// on the newest valid name rather than directory enumeration or sleeps.
 	for i, title := range []string{"Older snapshot task", "Newest snapshot task"} {

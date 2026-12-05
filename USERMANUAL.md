@@ -2189,6 +2189,19 @@ publication record and default logging prints no export-completed INFO lines.
 `mtix export` produces its requested artifact, and `mtix sync --fix` performs its
 explicit rewrite.
 
+`mtix sync --fix` prints its success line (`Sync fixed: tasks.json updated from
+database.`, or `Sentinels refreshed: tasks.json re-exported from database.` when the
+two already agreed) only when `.mtix/tasks.json` was rewritten. It waits up to 2
+seconds for another mtix process that holds the sync lock (a push, pull, import or
+export). If the lock stays busy, nothing is rewritten and no success line is printed:
+the command exits non-zero with `tasks.json was not rewritten because the sync lock
+is busy; wait for the other mtix command to finish, then run mtix sync --fix again`,
+and records a pending export request (`mtix sync status` shows it). With `--json` the
+outcome is a final object, `{"written": true}` after a rewrite, or `{"written": false,
+"reason": "sync_lock_busy", ...}` when the lock stayed busy. Run it again once the
+other command has finished, and only if running it was right in the first place: it
+drops the changes in the file. Never delete the lock file to get past its owner.
+
 ### Import
 
 Import data from a JSON export:

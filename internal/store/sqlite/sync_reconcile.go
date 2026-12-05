@@ -132,6 +132,9 @@ func DiscardLocal(ctx context.Context, s *Store, mtixDir string) (err error) {
 			// §6.8 republish shape — the same events re-emitted under
 			// FRESH relay sequences, deduped downstream.
 			`UPDATE relay_push_cursor SET cursor = 0 WHERE id = 1`,
+			// Held relay events index into the journal that is wiped here, so they
+			// go with it (MTIX-112.17.16.37.2).
+			`DELETE FROM relay_owed`,
 			// The journal's rowids restart, so the published mark (rowids)
 			// restarts with them; it rises again as the publisher reads.
 			`DELETE FROM meta WHERE key = 'meta.relay.published_hwm'`,

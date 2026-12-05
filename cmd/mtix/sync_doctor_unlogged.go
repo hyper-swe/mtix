@@ -21,6 +21,7 @@ const unloggedCheckName = "tasks peers do not hold"
 type unloggedTask struct {
 	subject sqlite.UnloggedSubject
 	events  int
+	foreign bool // another machine authored its held relay events
 }
 
 // checkUnloggedHolds is the doctor's "tasks peers do not hold" check
@@ -42,15 +43,26 @@ func checkUnloggedHolds(ctx context.Context, st *sqlite.Store) DoctorCheck {
 	if err != nil {
 		return DoctorCheck{Name: unloggedCheckName, Detail: err.Error()}
 	}
-	if len(ids) == 0 {
+	// The relay's owed rows (MTIX-112.17.16.37.2) are the same kind of hold:
+	// events of a task whose creation is not framed before them. The union
+	// names the same tasks with the same fix; a foreign-authored task gets the
+	// foreign-author text instead (relay_owed, sync_doctor_unlogged_relay.go).
+	relay, err := readRelayHolds(ctx, st)
+	if err != nil {
+		return DoctorCheck{Name: unloggedCheckName, Detail: err.Error()}
+	}
+	if len(ids) == 0 && len(relay.ids) == 0 {
 		return DoctorCheck{Name: unloggedCheckName, Pass: true, Detail: "ok"}
 	}
 	states, err := readUnloggedHoldStates(ctx, st, ids)
 	if err != nil {
 		return DoctorCheck{Name: unloggedCheckName, Detail: err.Error()}
 	}
-	g := groupUnlogged(ids, states)
-	if len(g.tasks) == 0 && g.released == 0 {
+	g, err := addRelayHolds(ctx, st, groupUnlogged(ids, states), relay)
+	if err != nil {
+		return DoctorCheck{Name: unloggedCheckName, Detail: err.Error()}
+	}
+	if len(g.tasks) == 0 && g.released == 0 && g.relayReleased == 0 {
 		return DoctorCheck{Name: unloggedCheckName, Pass: true, Detail: fmt.Sprintf(
 			"ok; %d held events of deleted tasks no peer holds stay held as a record: a delete made here "+
 				"before the sync log held the task's creation is never sent, and neither is any change of a "+
@@ -74,12 +86,20 @@ func unloggedReport(g unloggedGroups) (detail, fix string) {
 			break
 		}
 		names = append(names, fmt.Sprintf("%s (%d held events)", oneLine(t.subject.NodeID), t.events))
-		fixes = append(fixes, unloggedFix(t.subject))
+		if t.foreign {
+			fixes = append(fixes, foreignFix(t.subject))
+		} else {
+			fixes = append(fixes, unloggedFix(t.subject))
+		}
 	}
 	var parts []string
 	if len(g.tasks) > 0 {
-		parts = append(parts, fmt.Sprintf("push holds the edits of %d tasks the sync log has no creation for, "+
+		parts = append(parts, fmt.Sprintf("push or relay holds the edits of %d tasks the sync log has no creation for, "+
 			"so no peer holds them and they would be quarantined there: %s", len(g.tasks), strings.Join(names, ", ")))
+	}
+	if g.relayReleased > 0 {
+		d, f := relayReleasedReport(g.relayReleased)
+		parts, fixes = append(parts, d), append(fixes, f)
 	}
 	if g.released > 0 {
 		parts = append(parts, fmt.Sprintf("%d held events whose task the sync log now has the creation of "+
@@ -96,6 +116,10 @@ func unloggedReport(g unloggedGroups) (detail, fix string) {
 type unloggedGroups struct {
 	tasks             []unloggedTask
 	retired, released int
+
+	// relayReleased is the same count for the relay's owed rows: the next
+	// relay tick releases them.
+	relayReleased int
 }
 
 // unloggedKey identifies one unlogged task among the held events.

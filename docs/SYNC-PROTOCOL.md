@@ -1222,6 +1222,86 @@ rebuilt once, rows kept, when mtix opens the store
 (`widenQuarantineSource`); no schema version change, no protocol change,
 no hub change.
 
+## Relay publish: held events (FR-21 §6.2, §6.2a)
+
+`internal/relay/publisher/` (`publisher.go`, `publisher_owed.go`,
+`publisher_release.go`, `ahead.go`) and `internal/store/sqlite/relay_owed.go`
+(MTIX-112.17.16.37.2; founder rulings DESK-1.375 and DESK-1.513). A relay peer
+never receives a task whose creation the publisher has not framed, so it would
+quarantine or stall on every later event of that task. The publisher therefore
+holds such an event instead of framing it. No wire, MAC or epoch change.
+
+**§6.2 (added).** The publisher frames journal rows in rowid order, except a
+row that depends on a task (its own, an ancestor, or a link target) whose
+creation is not framed before it (MTIX-112.17.16.37 D-hold, DESK-1.371); that
+row is recorded as held before the batch is appended. A held row is released
+once every creation it depends on is framed. A release run is appended in
+ascending journal order and always starts a fresh segment, so the §5.7 window
+never mixes it with higher-ordered records. Readers can receive a task's events
+after events journaled later; within one task the order is kept.
+
+**Mechanism.** Local table `relay_owed(event_id, seq, subject_uid,
+subject_node, state)`, never synced; `DiscardLocal` clears it in the same
+transaction that wipes the journal. `state` is `held` (waiting for a creation),
+`releasing` (recorded as part of a release run that may be on the medium and is
+not committed) or `retired` (never sent). The decision runs in journal order in
+`readAndMark`: a creation counts as framed for a row when it is the row, or is
+journaled before it and is framed (at or below the cursor and not owed, or in
+the batch and not held). The hold is recorded with the published mark in one
+transaction before the append, and the cursor advances to the last row of the
+batch, held rows included, even when nothing is appended, so a held batch never
+blocks the rows behind it. A delete of a task whose own creation is not framed
+is retired, never sent; so is an event of a task `mtix gc` purged. A held row of
+a task that is deleted here stays held until it is undeleted.
+
+**Release.** Only held rows at or below the cursor are released, ascending, with
+a creation released earlier in the same run counting as framed (a child created
+under an owed root goes out with its edits in one run). The tick evaluates the
+held rows on every pass; the publish after a mutation evaluates them only when
+its pass framed an event of a held task. A run is appended in chunks of at most
+`AheadBound(BatchLimit)` rows into a fresh segment: each chunk is recorded as
+`releasing`, appended, and committed by `CommitRelayRelease` (one transaction:
+`next_rs` becomes the larger of itself and the relay sequence after the chunk,
+for the publisher epoch the pass read, and the rows leave `relay_owed`; a
+changed epoch changes nothing and returns a conflict, and the next pass re-sends
+the run). The release chunk and the ordinary batch are never both uncommitted on
+the medium. Every release run starts a fresh segment: a segment that holds an
+earlier run is not reused, so a run whose rows carry lower journal seqs never
+leaves a segment out of order (only the recorded run, resumed, continues the
+segment that holds it). `ResetPeer` returns every `releasing` row to `held` in
+the transaction that changes the epoch, and `RepublishFrom` returns the
+`releasing` rows above the new floor to `held` in the transaction that rewinds
+the cursor, so the replay frames every creation before the edit that waited
+for it and the release gate re-evaluates each row against the rewound cursor.
+`RepublishFrom(rs)` re-sends every event published at or after `rs`: its floor
+is the lowest journal position of all of them, because a released row is
+published after rows with higher journal positions and can sit below the event
+published at `rs`. It first runs one ordinary pass, which adopts a release run a
+kill left on the medium and not committed, so the rewind never returns the rows
+of a run whose records are already on the medium.
+
+**§6.2a (amended items).** Adopt-by-content compares the medium with the publish
+sequence:
+
+- Item 1 (added): d is bounded by the publish batch limit, release run
+  included.
+- Item 3 (replaced): the i-th record past the cursor is the i-th event of the
+  publish sequence: the recorded release run, if any, in its recorded order,
+  then the journal events after the cursor that are not recorded as owed (held,
+  releasing or retired).
+- Item 4 (added): adopted release-run records advance `next_rs` and leave
+  `relay_owed` in the same transaction; only adopted journal rows after the
+  cursor move the cursor.
+- Item 5 (replaced): "fewer than d events in the publish sequence" is a refusal
+  (`RELAY_PEER_ID_CONFLICT`).
+
+**Operator view.** `mtix sync doctor` (check `tasks peers do not hold`, also
+`--json`) lists the tasks that push holds and the tasks whose events relay holds
+with the same fix. For a task another machine authored it says the author's
+creation has not reached this store, that it is released when it arrives (relay
+clone or pull), and not to re-create it. `mtix sync relay tick` releases held
+events whose creation has arrived. The check is local: it contacts no hub.
+
 ## Push: renumbered creations
 
 MTIX-95.37. The hub keeps the first of two creations of the same number

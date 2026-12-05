@@ -3848,6 +3848,31 @@ Useful to know:
   waits for it and is never pushed while it stands), and escalate to the
   operator. Doctor prints this, also under
   `--json`.
+- **Events of a task the relay has not carried are held (FR-21 §6.2).** A relay
+  peer frames an event only after the creation of every task on its lines (its
+  own task, a link's target and the tasks above each) is framed before it, so a
+  peer never quarantines or stalls on an event of a task it never received. An
+  event of a task whose creation is not in this store's journal (a merge import
+  made before the store first synced, a task from before the journal existed,
+  or a creation that reaches the journal after the edit) is held on this peer:
+  not sent, recorded before the batch is appended, and the publish position
+  moves past it so later events are not blocked. It is released into a fresh
+  segment, after the creation, once the creation is framed; one task keeps its
+  order, and a peer can receive a task's events after events journaled later.
+  The daemon tick and `mtix sync relay tick` check the held events on every
+  pass; there is nothing to configure and no hub is contacted. A delete made
+  here before the creation was logged is never sent; a task deleted here keeps
+  its other held events until it is undeleted. `mtix sync doctor` (also
+  `--json`), check `tasks peers do not hold`, names each held task with the
+  number of its held events and the fix. For a task you made on this machine
+  the fix is the same as for push: read it with `mtix show <id> --json`, make
+  it again with `mtix create "<its title>"`, then `mtix delete <id> --cascade`.
+  For a task another machine made, the check says the author's creation has not
+  reached this store, that it is released when it arrives (relay clone or
+  pull), and not to re-create it. When the creation has arrived, run
+  `mtix sync relay tick` to release the held events. A publisher killed in the
+  middle of a release resumes on restart with no operator step; a release run is
+  appended in chunks no larger than the publish batch limit.
 - **Latency is not promised.** Worst case is roughly your poll interval,
   plus however long the medium takes to make a file visible on the other
   side — seconds for a mounted folder, a manual walk for removable media.

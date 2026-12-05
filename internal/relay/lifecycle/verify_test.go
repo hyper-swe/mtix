@@ -4,6 +4,7 @@
 package lifecycle_test
 
 import (
+	"os"
 	"testing"
 
 	"github.com/hyper-swe/mtix/internal/relay/keyring"
@@ -69,7 +70,11 @@ func TestVerify_ModeMismatchAndMissingKey(t *testing.T) {
 	require.ErrorIs(t, err, lifecycle.ErrModeMismatch)
 
 	req.Authenticated = true
+	// An empty key directory with the mode production requires (0700):
+	// t.TempDir follows the process umask, and the perms check would
+	// otherwise fire before the missing-key check under umask 022.
 	req.KeysDir = t.TempDir()
+	require.NoError(t, os.Chmod(req.KeysDir, 0o700))
 	_, err = lifecycle.Verify(req)
 	require.ErrorIs(t, err, keyring.ErrKeyAbsent)
 

@@ -148,8 +148,13 @@ func (s *Store) ResetRelayPublisher(ctx context.Context, floorSeq int64, baseRS 
 	if floorSeq < 0 {
 		return fmt.Errorf("reset relay publisher: floor must not be negative: %w", model.ErrInvalidInput)
 	}
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("reset relay publisher: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
 	// #nosec G115 -- baseRS is operator-declared and bounded by the frame.
-	_, err := s.writeDB.ExecContext(ctx, `
+	_, err = tx.ExecContext(ctx, `
 		INSERT INTO relay_push_cursor (id, cursor, pub_epoch, next_rs) VALUES (1, ?, 2, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			cursor    = excluded.cursor,
@@ -157,6 +162,14 @@ func (s *Store) ResetRelayPublisher(ctx context.Context, floorSeq int64, baseRS 
 			next_rs   = excluded.next_rs`,
 		floorSeq, int64(baseRS))
 	if err != nil {
+		return fmt.Errorf("reset relay publisher: %w", err)
+	}
+	// The epoch change returns every releasing row to held, so none is
+	// re-sent ahead of a creation above the floor (audit r3 N2).
+	if rerr := rewindRelayOwedForEpoch(ctx, tx); rerr != nil {
+		return rerr
+	}
+	if err = tx.Commit(); err != nil {
 		return fmt.Errorf("reset relay publisher: %w", err)
 	}
 	return nil
@@ -394,19 +407,23 @@ func (s *Store) RepublishRelayFrom(ctx context.Context, floorSeq int64) error {
 	if floorSeq < 0 {
 		return fmt.Errorf("republish relay: floor must not be negative: %w", model.ErrInvalidInput)
 	}
-	res, err := s.writeDB.ExecContext(ctx,
-		`UPDATE relay_push_cursor SET cursor = ? WHERE id = 1`, floorSeq)
+	tx, err := s.writeDB.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("republish relay: %w", err)
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
+	defer func() { _ = tx.Rollback() }()
+	// Nothing has ever been published when no row is updated: everything in
+	// the journal is already ahead of the cursor and there is nothing to repair.
+	if _, err = tx.ExecContext(ctx,
+		`UPDATE relay_push_cursor SET cursor = ? WHERE id = 1`, floorSeq); err != nil {
 		return fmt.Errorf("republish relay: %w", err)
 	}
-	if n == 0 {
-		// Nothing has ever been published, so everything in the journal
-		// is already ahead of the cursor and there is nothing to repair.
-		return nil
+	// The rewind returns the releasing rows above the floor to held (audit r3 N2).
+	if rerr := rewindRelayOwed(ctx, tx, floorSeq); rerr != nil {
+		return rerr
+	}
+	if err = tx.Commit(); err != nil {
+		return fmt.Errorf("republish relay: %w", err)
 	}
 	return nil
 }

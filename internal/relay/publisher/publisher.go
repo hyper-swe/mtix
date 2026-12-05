@@ -25,7 +25,6 @@ package publisher
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -80,6 +79,18 @@ type Journal interface {
 	LookupRelayJournalSeqs(ctx context.Context, eventIDs []string) (map[string]int64, error)
 	RepublishRelayFrom(ctx context.Context, floorSeq int64) error
 
+	// The owed rows (MTIX-112.17.16.37.2): events whose task has no framed
+	// creation before them are held, released into a fresh segment once it
+	// is, and committed under the publisher epoch.
+	RelayOrderSubjects(ctx context.Context, eventIDs []string) (map[string]sqlite.RelayOrderEvent, error)
+	MarkRelayFramingHeld(ctx context.Context, upTo int64, held []sqlite.RelayOwedRow) error
+	ReadRelayOwed(ctx context.Context) ([]sqlite.RelayOwedRow, error)
+	ReadRelayJournalEvents(ctx context.Context, eventIDs []string) ([]sqlite.RelayJournalEvent, error)
+	MarkRelayReleasing(ctx context.Context, eventIDs []string) error
+	RetireRelayOwed(ctx context.Context, eventIDs []string) error
+	CommitRelayRelease(ctx context.Context, eventIDs []string, epoch uint16, nextRS uint64) error
+	HasRelayOwedSubject(ctx context.Context, uids []string) (bool, error)
+
 	// JournalGeneration and JournalTail are the two witnesses that bound
 	// an attestation's validity (§5.7 v1.3.6). The generation is exact but
 	// depends on every future author of a rowid-space reset bumping it;
@@ -120,6 +131,10 @@ type Config struct {
 	// LockWait bounds how long an entry point waits for the lock; zero
 	// takes five seconds. The on-commit trigger never waits.
 	LockWait time.Duration
+
+	// OnOwedEvaluation, when set, is called once each time a pass evaluates
+	// the held rows for release (design r3 section 1); tests count it.
+	OnOwedEvaluation func()
 }
 
 // Stats are the counters `relay status` reports.
@@ -161,6 +176,11 @@ type Publisher struct {
 	// never touches a file that already exists, so a reader's view of
 	// every sealed segment stays byte-identical across a repair.
 	forceRotate bool
+
+	// evaluated is set once a pass has evaluated the owed rows; content is
+	// what the segment the last pass left open holds (publisher_release.go).
+	evaluated bool
+	content   segContent
 }
 
 // New builds a publisher, refusing a configuration that could not
@@ -201,20 +221,23 @@ func (p *Publisher) Stats() Stats {
 // how many were appended.
 //
 // The order is load-bearing: read the cursor, verify the tail once per
-// run, read the journal, append, and only then advance the cursor.
+// run, read the journal, append, and only then advance the cursor. The
+// tick evaluates the owed rows for release every time (design r3
+// section 1: the tick is the guarantee).
 func (p *Publisher) PublishPending(ctx context.Context) (int, error) {
 	release, err := p.lockStore(ctx, p.waitFor())
 	if err != nil {
 		return 0, err
 	}
 	defer release()
-	return p.publishLocked(ctx)
+	return p.publishLocked(ctx, false)
 }
 
 // publishLocked is PublishPending for a caller already holding the
-// publish lock.
-func (p *Publisher) publishLocked(ctx context.Context) (int, error) {
-	n, err := p.publish(ctx)
+// publish lock. gated is true for the on-commit trigger, which evaluates
+// the owed rows only when its pass framed an event of an owed task.
+func (p *Publisher) publishLocked(ctx context.Context, gated bool) (int, error) {
+	n, err := p.publish(ctx, gated)
 	if err != nil {
 		p.failures++
 		p.lastErr = err.Error()
@@ -224,8 +247,10 @@ func (p *Publisher) publishLocked(ctx context.Context) (int, error) {
 	return n, nil
 }
 
-// publish is PublishPending without the counters.
-func (p *Publisher) publish(ctx context.Context) (int, error) {
+// publish is PublishPending without the counters. A pass has three parts, in
+// this order: the release run an earlier pass recorded but did not commit, the
+// ordinary batch, then the held rows that became releasable.
+func (p *Publisher) publish(ctx context.Context, gated bool) (int, error) {
 	if p.diverged {
 		return 0, p.divergedError("publication is halted until this peer is reset")
 	}
@@ -236,12 +261,67 @@ func (p *Publisher) publish(ctx context.Context) (int, error) {
 	if verifyErr := p.verifyTail(ctx); verifyErr != nil {
 		return 0, verifyErr
 	}
-	rows, err := p.readAndMark(ctx, pos.Seq)
-	if err != nil || len(rows) == 0 {
+	batch, err := p.readAndMark(ctx, pos.Seq)
+	if err != nil {
 		return 0, err
 	}
-
+	// The rows to release are decided now, at the cursor this pass started
+	// from: a row is released only after the pass that framed its creation
+	// (audit r3 N2: only rows at or below the cursor).
+	plan, err := p.planRelease(ctx, pos, batch, gated)
+	if err != nil {
+		return 0, err
+	}
+	if len(batch.rows) == 0 && plan.empty() {
+		return 0, p.advanceOverHeld(ctx, pos, batch)
+	}
 	adopted := &adoption{}
+	pass, err := p.openPass(ctx, pos, adopted)
+	if err != nil {
+		return 0, err
+	}
+	defer func() {
+		p.content = pass.content
+		_ = pass.w.Close()
+	}()
+	// §6.2: records already on the medium past the cursor are the crash
+	// window; they were verified against the publish sequence, so they are
+	// committed in place and only what follows is appended.
+	plan, batch.rows, err = p.fastForward(ctx, adopted, pos, plan, batch.rows, pass)
+	if err != nil {
+		return 0, err
+	}
+	// Release run recorded earlier (FR-21 §6.2a item 3: the recorded run comes
+	// first in the publish sequence), then the ordinary rows, then the held rows
+	// releasable now: ascending, each chunk of at most AheadBound(BatchLimit)
+	// recorded, appended into a fresh segment and committed by
+	// CommitRelayRelease(pos.PubEpoch) before more is appended (N1).
+	n, err := p.appendRelease(ctx, pass, plan.recorded, false)
+	if err != nil {
+		return n, err
+	}
+	m, err := p.appendOrdinary(ctx, pass, batch)
+	n += m
+	if err != nil {
+		return n, err
+	}
+	m, err = p.appendRelease(ctx, pass, plan.next, true)
+	return n + m, err
+}
+
+// advanceOverHeld moves the cursor over a batch that held every row it read,
+// so the rows behind it are not blocked (audit r3 N3). It runs only after a
+// pass that has nothing to append.
+func (p *Publisher) advanceOverHeld(ctx context.Context, pos sqlite.RelayPushPosition, b orderBatch) error {
+	if b.last <= pos.Seq {
+		return nil
+	}
+	return p.cfg.Journal.AdvanceRelayPushCursor(ctx, b.last, pos.NextRS)
+}
+
+// openPass opens the segment writer of a pass, rotating first when gap
+// repair asked for a fresh segment.
+func (p *Publisher) openPass(ctx context.Context, pos sqlite.RelayPushPosition, a *adoption) (*passWriter, error) {
 	w, err := segment.NewWriter(segment.WriterConfig{
 		Dir:             p.cfg.SegmentsDir,
 		PeerID:          p.cfg.PeerID,
@@ -251,61 +331,32 @@ func (p *Publisher) publish(ctx context.Context) (int, error) {
 		PubEpoch:        pos.PubEpoch,
 		NextRS:          pos.NextRS,
 		MaxSegmentBytes: p.cfg.MaxSegmentBytes,
-		AdoptAhead:      adopted.verifier(ctx, p.cfg.Journal, pos.Seq),
+		AdoptAhead:      a.verifier(ctx, p.cfg.Journal, pos.Seq),
 		BatchLimit:      p.cfg.BatchLimit,
 	})
 	if err != nil {
-		return 0, fmt.Errorf("open relay segment writer: %w", err)
+		return nil, fmt.Errorf("open relay segment writer: %w", err)
 	}
 	// A writer that failed mid-publish is discarded rather than reused:
 	// the next pass builds a fresh one, which runs the §5.5 tail check
 	// and rotates past whatever damage was left behind.
-	defer func() { _ = w.Close() }()
-
+	pass := &passWriter{w: w, epoch: pos.PubEpoch, cursor: pos.Seq, content: p.content}
 	if p.forceRotate {
 		if rotateErr := w.Rotate(); rotateErr != nil {
-			return 0, rotateErr
+			_ = w.Close()
+			return nil, rotateErr
 		}
 		p.forceRotate = false
+		pass.content = segFresh
 	}
 	if w.RecoveredFromTornTail() {
 		p.log.Warn("relay publisher sealed a torn segment tail and rotated past it",
 			slog.String("peer", p.cfg.PeerID), slog.Uint64("segment", w.SegmentNo()))
 	}
-
-	// §6.2: records already on the medium past the cursor are the crash
-	// window; they were verified against the journal, so the cursor moves
-	// over them and only what follows is appended.
-	rows, err = p.fastForward(ctx, adopted, rows, w)
-	if err != nil || len(rows) == 0 {
-		return 0, err
-	}
-	return p.appendRows(ctx, rows, w)
+	return pass, nil
 }
 
-// appendRows frames each row and advances the cursor behind the batch.
-func (p *Publisher) appendRows(ctx context.Context, rows []sqlite.RelayJournalEvent, w *segment.Writer) (int, error) {
-	appended := 0
-	for _, row := range rows {
-		payload, marshalErr := json.Marshal(row.Event)
-		if marshalErr != nil {
-			return appended, fmt.Errorf("encode event %s: %w", format.EventID(row.Event.EventID), marshalErr)
-		}
-		if _, appendErr := w.Append(payload); appendErr != nil {
-			// Everything appended before this point is real and on the
-			// medium; bank it so the retry starts from here rather than
-			// republishing what already landed.
-			return appended, p.bank(ctx, rows, appended, w, appendErr)
-		}
-		appended++
-	}
-	if err := p.cfg.Journal.AdvanceRelayPushCursor(ctx, rows[len(rows)-1].Seq, w.NextRS()); err != nil {
-		return appended, err
-	}
-	return appended, nil
-}
-
-// readAndMark returns the rows to frame, after the published mark covers them.
+// readAndMark returns the batch to frame, after the published mark covers it.
 //
 // A renumber rewrites a pending create in place and re-checks the mark in its
 // own transaction. So the batch's upper bound is taken first (one indexed
@@ -315,40 +366,40 @@ func (p *Publisher) appendRows(ctx context.Context, rows []sqlite.RelayJournalEv
 // let a renumber commit between the two while the old number is framed. Rows
 // inserted after the bound are cut and wait for the next tick. A crash after
 // the mark but before the append only holds a later renumber, which is safe.
-func (p *Publisher) readAndMark(ctx context.Context, after int64) ([]sqlite.RelayJournalEvent, error) {
+//
+// The rows are then decided in journal order: a row of a task with no framed
+// creation before it is not framed; it is recorded as held, in the same
+// transaction as the mark, BEFORE the append (audit r3 N3), and the batch's
+// last row, held rows included, is what the cursor advances to.
+func (p *Publisher) readAndMark(ctx context.Context, after int64) (orderBatch, error) {
+	none := orderBatch{last: after}
 	upTo, err := p.cfg.Journal.RelayBatchBound(ctx, after, p.cfg.BatchLimit)
 	if err != nil || upTo <= after {
-		return nil, err
+		return none, err
 	}
 	if markErr := p.cfg.Journal.MarkRelayFraming(ctx, upTo); markErr != nil {
-		return nil, markErr
+		return none, markErr
 	}
 	rows, err := p.cfg.Journal.ReadRelayJournalSince(ctx, after, p.cfg.BatchLimit)
 	if err != nil {
-		return nil, err
+		return none, err
 	}
 	n := len(rows)
 	for n > 0 && rows[n-1].Seq > upTo {
 		n--
 	}
-	return rows[:n], nil
-}
-
-// bank advances the cursor over the records that did land before an
-// append failed, then returns the failure.
-//
-// Advancing here is safe for the same reason the ordinary path is: the
-// bytes are already on the medium. Skipping this would republish them
-// next tick, which is merely wasteful — but leaving the cursor behind a
-// growing prefix makes every retry longer than the last.
-func (p *Publisher) bank(ctx context.Context, rows []sqlite.RelayJournalEvent, appended int, w *segment.Writer, cause error) error {
-	if appended == 0 {
-		return cause
+	if n == 0 {
+		return none, nil
 	}
-	if err := p.cfg.Journal.AdvanceRelayPushCursor(ctx, rows[appended-1].Seq, w.NextRS()); err != nil {
-		return errors.Join(cause, err)
+	rows = rows[:n]
+	publish, held, err := p.decideBatch(ctx, rows, after)
+	if err != nil {
+		return none, err
 	}
-	return cause
+	if err := p.cfg.Journal.MarkRelayFramingHeld(ctx, rows[n-1].Seq, held); err != nil {
+		return none, err
+	}
+	return orderBatch{rows: publish, last: rows[n-1].Seq}, nil
 }
 
 // verifyTail is the FR-21 §5.7 startup check, run once per run before
@@ -379,6 +430,15 @@ func (p *Publisher) bank(ctx context.Context, rows []sqlite.RelayJournalEvent, a
 // sound without a cursor anchor. If the relay cursors ever move out of
 // the store, this argument breaks and the semantics must be revisited
 // in the spec before the code.
+//
+// Held events (MTIX-112.17.16.37.2) keep this argument whole. A release run
+// is appended ascending in journal order into a fresh segment, and only rows
+// at or below the cursor are released (audit r3 N2), so the newest segment's
+// tail is in journal order after a release as after an ordinary batch. A
+// restart, ResetPeer or RepublishFrom never re-sends an event ahead of its
+// creation: the store tx that rewinds the cursor (ResetRelayPublisher,
+// RepublishRelayFrom) returns the releasing rows above the floor to held, so
+// the replay frames the creation first and the release follows it.
 func (p *Publisher) verifyTail(ctx context.Context) error {
 	gen, tail, err := p.journalWitness(ctx)
 	if err != nil {
@@ -428,151 +488,4 @@ func (p *Publisher) verifyTail(ctx context.Context) error {
 	}
 	p.attest(gen, tail)
 	return nil
-}
-
-// journalWitness reads the two facts an attestation is bound to.
-func (p *Publisher) journalWitness(ctx context.Context) (gen, tail int64, err error) {
-	if gen, err = p.cfg.Journal.JournalGeneration(ctx); err != nil {
-		return 0, 0, err
-	}
-	if tail, err = p.cfg.Journal.JournalTail(ctx); err != nil {
-		return 0, 0, err
-	}
-	return gen, tail, nil
-}
-
-// attest records that the tail-verify passed against this journal. The
-// witness is stored WITH the verdict, never separately: an attestation
-// that does not say what it attested to is the defect this closes.
-func (p *Publisher) attest(gen, tail int64) {
-	p.verified = true
-	p.verifiedGen = gen
-	p.verifiedTail = tail
-}
-
-// publishedTailIDs returns the event ids of the last records this peer
-// published, newest segment last.
-func (p *Publisher) publishedTailIDs() ([]string, error) {
-	segs, _, err := segment.ListSegments(p.cfg.SegmentsDir)
-	if err != nil {
-		return nil, err
-	}
-	if len(segs) == 0 {
-		return nil, nil
-	}
-	newest := segs[len(segs)-1]
-	// The newest segment is the active tail, so a torn frame at its end
-	// is an append in flight rather than damage.
-	opts := segment.ScanOptions{Key: p.cfg.Key, ExpectPeerID: p.cfg.PeerID}
-	res, err := segment.ScanFile(newest.Path, opts)
-	if errors.Is(err, segment.ErrIncomplete) && crashedHeader(newest.Path) {
-		// A kill during segment creation left a header-only newest
-		// segment (MTIX-302). It holds no record and the writer replaces
-		// it, so the published tail is the segment before it, if any.
-		if len(segs) == 1 {
-			return nil, nil
-		}
-		res, err = segment.ScanFile(segs[len(segs)-2].Path, opts)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("verify relay tail: %w", err)
-	}
-	records := res.Records
-	if len(records) > tailVerifyDepth {
-		records = records[len(records)-tailVerifyDepth:]
-	}
-	ids := make([]string, 0, len(records))
-	for _, rec := range records {
-		var e struct {
-			EventID string `json:"event_id"`
-		}
-		if err := json.Unmarshal(rec.Payload, &e); err != nil || e.EventID == "" {
-			return nil, fmt.Errorf("verify relay tail: record at rs %d carries no event id", rec.RS)
-		}
-		ids = append(ids, e.EventID)
-	}
-	return ids, nil
-}
-
-// divergedError renders a divergence refusal, naming its recovery. Per
-// the FR-21 §9 house rule, an error that does not name the next command
-// is a bug — and this one arrives through an innocent operation, so the
-// operator has no other clue what to do next.
-func (p *Publisher) divergedError(detail string) error {
-	return fmt.Errorf("%w: %s; run `mtix sync relay reset-peer` to declare a new publisher epoch",
-		ErrPublisherDiverged, detail)
-}
-
-// ResetPeer is the operator-gated recovery of FR-21 §5.7: bump the
-// publisher epoch, restart relay sequences at a declared base, and
-// republish from a safe floor into fresh segments.
-//
-// Readers accept the transition because every frame carries the epoch
-// under its MAC, re-applied history dedupes, and post-restore events
-// arrive at a (pub_epoch, rs) nobody has consumed — so nothing is
-// silently dropped and nothing is auto-picked.
-func (p *Publisher) ResetPeer(ctx context.Context, floorSeq int64, baseRS uint64) error {
-	release, lockErr := p.lockStore(ctx, p.waitFor())
-	if lockErr != nil {
-		return lockErr
-	}
-	defer release()
-	// Read the witness BEFORE mutating anything: a reset that succeeded
-	// but could not be attested would re-verify on the next publish,
-	// find the pre-reset history absent, and diverge again — making the
-	// operator's recovery a no-op. Failing first leaves the peer exactly
-	// as it was, still refusing, still recoverable.
-	gen, tail, err := p.journalWitness(ctx)
-	if err != nil {
-		return err
-	}
-	if err := p.cfg.Journal.ResetRelayPublisher(ctx, floorSeq, baseRS); err != nil {
-		return err
-	}
-	p.diverged = false
-	// The medium is deliberately ahead of the journal now, so this
-	// attestation is granted rather than derived — bound to the same
-	// witness so an ordinary reset afterwards still voids it.
-	p.attest(gen, tail)
-	p.log.Warn("relay publisher reset after a restore; republishing under a new epoch",
-		slog.String("peer", p.cfg.PeerID), slog.Int64("floor", floorSeq), slog.Uint64("base_rs", baseRS))
-	return nil
-}
-
-// OnCommit returns the post-mutation trigger of FR-21 §6.2 — cheap,
-// best-effort, and incapable of failing the mutation that fired it.
-//
-// The guard is not optional. This handler runs inside the store's
-// post-commit callback and its own cursor advance commits, so without
-// it that write would re-enter the same handler and recurse until the
-// stack gave out. A pass already in flight simply returns: the tick is
-// the guarantee, and this trigger is only the fast path.
-func (p *Publisher) OnCommit() func() {
-	return func() {
-		if !p.inFlight.CompareAndSwap(false, true) {
-			return
-		}
-		defer p.inFlight.Store(false)
-		release, err := p.lockStore(context.Background(), 0)
-		if err != nil {
-			// A holder is mid-batch; the tick is the guarantee.
-			if !errors.Is(err, ErrPublishBusy) {
-				p.log.Warn("relay publish lock unavailable; retrying next tick",
-					slog.String("peer", p.cfg.PeerID), slog.Any("error", err))
-			}
-			return
-		}
-		defer release()
-		if _, err := p.publishLocked(context.Background()); err != nil {
-			p.log.Warn("relay publish failed; retrying next tick",
-				slog.String("peer", p.cfg.PeerID), slog.Any("error", err))
-		}
-	}
-}
-
-// crashedHeader reports whether path is a segment creation killed before its
-// header was whole; a read fault answers false so the scan verdict stands.
-func crashedHeader(path string) bool {
-	ok, err := segment.IsCrashedHeader(path)
-	return err == nil && ok
 }

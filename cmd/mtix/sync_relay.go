@@ -12,10 +12,8 @@ import (
 	"time"
 
 	"github.com/hyper-swe/mtix/internal/relay/bootstrap"
-	"github.com/hyper-swe/mtix/internal/relay/lifecycle"
 	"github.com/hyper-swe/mtix/internal/relay/segment"
 	"github.com/hyper-swe/mtix/internal/relay/tick"
-	"github.com/hyper-swe/mtix/internal/store/sqlite"
 	"github.com/hyper-swe/mtix/internal/sync/clock"
 	"github.com/spf13/cobra"
 )
@@ -155,16 +153,19 @@ func requireRelay() (string, error) {
 	}
 	// The root may be a symlink (MTIX-321): resolve it once here, so every
 	// command that opens, exports to, ingests from or reports on the relay
-	// works under the real path.
-	resolvedDir, err := segment.ResolveRoot(dir)
-	if err != nil {
-		return "", err
-	}
-	return resolvedDir, nil
+	// works under the real path. A relative setting is read against the
+	// project root, not the working directory (MTIX-291.1 M3).
+	return canonicalRelayDir(dir)
 }
 
 // openRelayStack builds this peer's publisher and ingestor.
 func openRelayStack() (*tick.Stack, error) {
+	return openRelayStackMode(false)
+}
+
+// openRelayStackMode is openRelayStack; readOnly (doctor) records no copy and
+// writes no fallback file (FR-21 5.6, MTIX-291.1).
+func openRelayStackMode(readOnly bool) (*tick.Stack, error) {
 	dir, err := requireRelay()
 	if err != nil {
 		return nil, err
@@ -173,7 +174,7 @@ func openRelayStack() (*tick.Stack, error) {
 	if err != nil {
 		return nil, err
 	}
-	return tick.Open(tick.StackConfig{
+	cfg := tick.StackConfig{
 		Store:           app.store,
 		RelayDir:        dir,
 		KeysDir:         relayKeysDir(),
@@ -182,7 +183,9 @@ func openRelayStack() (*tick.Stack, error) {
 		Logger:          app.logger,
 		LockDir:         app.mtixDir,
 		Now:             func() time.Time { return time.Now().UTC() },
-	})
+	}
+	applyVerifiedCopyConfig(context.Background(), &cfg, readOnly)
+	return tick.Open(cfg)
 }
 
 func newRelayTickCmd() *cobra.Command {
@@ -199,6 +202,7 @@ func newRelayTickCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			printRelayMetaFallback(cmd.ErrOrStderr(), stack)
 			res, err := stack.Pass(cmd.Context())
 			printRelayPass(cmd, res)
 			if err != nil {
@@ -438,31 +442,8 @@ func runRelayCloneImport(ctx context.Context, cmd *cobra.Command, dir string, f 
 		return guardErr
 	}
 	path := filepath.Join(dir, bootstrap.DirName, names[len(names)-1])
-	opts := sqlite.ImportReconcileOptions{Mode: sqlite.ImportModeMerge, Workflow: workflowResolution(f),
-		HoldPush: holdPushForAdoption} // MTIX-95.31.16: an adopted uid moves pending events under the push lock
-	res, err := bootstrap.ImportSnapshot(ctx, bootstrap.ImportRequest{Store: app.store, Path: path, Options: opts})
-	if res.Report != nil {
-		fmt.Fprint(cmd.ErrOrStderr(), res.Report.String())
-	}
-	if err != nil {
-		return err
-	}
-	// The cursor is seeded as it always was (epoch 0, so the store advances it
-	// on the first poll) with the stamped epoch beside it, atomically; the stamp
-	// feeds the continuity check only (MTIX-265).
-	if seedErr := bootstrap.SeedCloneCursors(ctx, app.store, res); seedErr != nil {
-		return seedErr
-	}
-	peer, err := relayPeerID()
-	if err == nil {
-		// Rejoining clears any retirement, so this peer counts in the
-		// prune quorum again (§6.7).
-		if rejoinErr := lifecycle.RejoinPeer(dir, peer); rejoinErr != nil {
-			fmt.Fprintf(cmd.ErrOrStderr(), "relay clone: clear retirement: %s\n", rejoinErr)
-		}
-	}
-	fmt.Fprintf(cmd.OutOrStdout(), "imported %d node(s); tailing from the stamped positions\n", res.NodesImported)
-	return nil
+	// The copy gate, the import and the copy save run under one lock (MTIX-291.1).
+	return withRelayVerifiedLock(func() error { return importRelaySnapshot(ctx, cmd, dir, path, f) })
 }
 
 // relayStampPositions is what a snapshot stamps: this store's position in every

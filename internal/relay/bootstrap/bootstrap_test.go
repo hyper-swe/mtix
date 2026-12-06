@@ -332,7 +332,8 @@ func TestRelayClone_RejoinAfterPruneClearsRetirement(t *testing.T) {
 	require.NoError(t, err)
 
 	// peerB went silent and was retired, which released the window.
-	require.NoError(t, lifecycle.RetirePeer(relayDir, peerB))
+	_, retireErr := lifecycle.RetirePeer(relayDir, peerB, nil)
+	require.NoError(t, retireErr)
 	doc, err := metadata.Read(relayDir)
 	require.NoError(t, err)
 
@@ -360,7 +361,8 @@ func TestRelayClone_RejoinAfterPruneClearsRetirement(t *testing.T) {
 		"the joiner tails from the stamped position, not from the start")
 
 	// Cloning clears its retirement.
-	require.NoError(t, lifecycle.RejoinPeer(relayDir, peerB))
+	_, rejoinErr := lifecycle.RejoinPeer(relayDir, peerB, nil)
+	require.NoError(t, rejoinErr)
 	doc, err = metadata.Read(relayDir)
 	require.NoError(t, err)
 	require.Empty(t, doc.RetiredPeers)

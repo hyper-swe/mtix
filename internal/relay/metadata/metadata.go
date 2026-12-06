@@ -29,6 +29,11 @@
 // goroutines. It mints neither identity nor timestamps — a caller
 // supplies the relay id, the creation time, and the project set, which
 // keeps the record reproducible and this layer free of a clock.
+//
+// MTIX-291.1, FI-098 (independent design audit, done before code): a peer
+// keeps a verified copy of this record locally (verified_copy.go), replaced
+// only by a legal successor of itself. CheckSuccessor is that rule; every
+// save path goes through it, directly or via SaveVerified.
 package metadata
 
 import (
@@ -42,6 +47,7 @@ import (
 
 	"github.com/hyper-swe/mtix/internal/model"
 	"github.com/hyper-swe/mtix/internal/relay/peerid"
+	"github.com/hyper-swe/mtix/internal/relay/segment"
 )
 
 // FileName is the relay identity record's name inside the relay
@@ -318,7 +324,7 @@ func Read(dir string) (*Relay, error) {
 		if os.IsNotExist(err) {
 			return nil, fmt.Errorf("%w: %s", ErrRelayAbsent, path)
 		}
-		return nil, fmt.Errorf("lstat %s: %w", path, err)
+		return nil, segment.MediumError(FileName, err)
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
 		return nil, fmt.Errorf("%w: %s", ErrRelaySymlink, path)
@@ -328,7 +334,7 @@ func Read(dir string) (*Relay, error) {
 	}
 	body, err := os.ReadFile(path) // #nosec G304 -- path is the fixed record name in the caller's relay directory
 	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", path, err)
+		return nil, segment.MediumError(FileName, err)
 	}
 
 	var doc Relay
@@ -397,6 +403,20 @@ func Rewrite(dir string, doc *Relay) error {
 	path := filepath.Join(dir, FileName)
 	if err := os.WriteFile(path, body, fileMode); err != nil {
 		return fmt.Errorf("write %s: %w", path, err)
+	}
+	return nil
+}
+
+// CheckSuccessor reports whether next is a legal successor of r: fixed fields
+// equal, stored key_epochs kept at their index, only strictly increasing
+// appends, retired_peers free to change (FR-21 section 5.6, section 6.7).
+// A refusal is ErrNotSuccessor, carrying RELAY_META_CORRUPT.
+func (r *Relay) CheckSuccessor(next *Relay) error {
+	if next == nil {
+		return &notSuccessorError{cause: errors.New("no record")}
+	}
+	if err := r.checkAppendOnly(next); err != nil {
+		return &notSuccessorError{cause: err}
 	}
 	return nil
 }

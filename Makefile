@@ -31,7 +31,7 @@ TASKS_DB     := .mtix/data/mtix.db
         setup tasks-export tasks-import tasks-sync \
         generate-plugin-skills agent-kit \
         test-pg-docker test-pg-supabase test-pg-neon test-pg-all \
-        cleanup-test-schemas validate-build-paths
+        cleanup-test-schemas validate-build-paths relay-gate-mutants
 
 # ─── Default target ───
 all: build
@@ -158,6 +158,13 @@ test-race-core:
 ## detector (MTIX-64.9.3). Unix only: the relay kill tests use SIGKILL.
 test-faultinject:
 	go test -tags=faultinject -race -count=1 ./e2e/faultinject/
+
+## relay-gate-mutants: Red-first proof for the FR-21 s11 release gate (MTIX-64.9.2).
+## Applies one named mutant per scenario (6-10) to a copy of the production file it
+## guards, via go test -overlay, and fails unless every mutant makes its scenario fail.
+## Production files are never edited. Run one: scripts/relay-gate-mutants.sh <name>.
+relay-gate-mutants:
+	bash scripts/relay-gate-mutants.sh
 
 ## test-cover: Run Go tests with coverage report
 test-cover:

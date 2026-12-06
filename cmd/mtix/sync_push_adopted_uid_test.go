@@ -216,6 +216,7 @@ func TestRelayClone_AdoptingUIDDuringPush_IsRefused(t *testing.T) {
 		CreatedAt: time.Now().UTC(), Positions: map[string]uint64{},
 	})
 	require.NoError(t, err)
+	writeCloneRelayRecord(t, dir)
 
 	lock, err := pushlock.Acquire(app.mtixDir)
 	require.NoError(t, err)

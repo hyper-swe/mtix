@@ -101,11 +101,12 @@ func appendRelayChecks(ctx context.Context, report DoctorReport) DoctorReport {
 		report = appendCheck(report, "relay root", true, rootInfo)
 	}
 
-	doc, metaErr := metadata.Read(dir)
-	if metaErr != nil {
-		return appendCheck(report, "relay record", false, relayDoctorHint(metaErr))
+	// The record is the medium's relay.json, or this peer's verified copy while
+	// the medium is refused (FR-21 5.6); the row never records anything.
+	report, doc := appendRelayRecordCheck(ctx, report, dir)
+	if doc == nil {
+		return report
 	}
-	report = appendCheck(report, "relay record", true, relayRecordDetail(doc))
 	// A relay-attached store runs in provisional mode (FR-21 §7, ADR-003
 	// Addendum C): the row is local-only and says what an operator must know.
 	report = appendCheck(report, "relay provisional mode", true,
@@ -155,7 +156,7 @@ func relayModeWord(authenticated bool) string {
 // real path for an INFO row. It is empty for an ordinary directory. Only
 // symlinks below the root are RELAY_SYMLINK.
 func resolveDoctorRelayRoot(dir string) (resolvedDir, info string, err error) {
-	resolvedDir, err = segment.ResolveRoot(dir)
+	resolvedDir, err = canonicalRelayDir(dir)
 	if err != nil {
 		return "", "", err
 	}
@@ -202,7 +203,7 @@ func checkRelayPublishing(ctx context.Context) (bool, string) {
 	if app.store == nil {
 		return false, "local store not initialized"
 	}
-	stack, err := openRelayStack()
+	stack, err := openRelayStackMode(true) // doctor records nothing
 	if err != nil {
 		return false, relayDoctorHint(err)
 	}

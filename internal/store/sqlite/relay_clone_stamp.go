@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/hyper-swe/mtix/internal/model"
 	"github.com/hyper-swe/mtix/internal/relay/peerid"
@@ -81,4 +82,75 @@ func (s *Store) RelayCloneStampEpoch(ctx context.Context, peerID string) (uint16
 		return 0, fmt.Errorf("relay clone stamp %q is not an integer: %w", raw, model.ErrInvalidInput)
 	}
 	return relayEpoch("clone stamp epoch", v)
+}
+
+// relayCloneJoinedKey is the meta row `relay clone` writes after the joiner
+// handshake and before it imports anything (MTIX-291.1, FR-21 5.6). It is the
+// local fact that lets later passes verify a record in Joiner mode; a failed
+// Full check never selects that mode.
+const relayCloneJoinedKey = "meta.relay.clone_joined"
+
+// RecordRelayCloneJoined records that this store joined relayID by clone: one
+// upsert in one transaction. Only `relay clone` import calls it.
+func (s *Store) RecordRelayCloneJoined(ctx context.Context, relayID string) error {
+	if relayID == "" {
+		return fmt.Errorf("record relay clone joined: relay id is empty: %w", model.ErrInvalidInput)
+	}
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		// Upsert the single clone-join marker row; the value is the relay id.
+		_, exErr := tx.ExecContext(ctx, `INSERT INTO meta(key,value) VALUES (?,?)
+			ON CONFLICT(key) DO UPDATE SET value=excluded.value`, relayCloneJoinedKey, relayID)
+		return exErr
+	})
+	if err != nil {
+		return fmt.Errorf("record relay clone joined: %w", err)
+	}
+	return nil
+}
+
+// ClearRelayCloneJoined removes the marker. Clone import calls it when the
+// import fails before any cursor was seeded, so a marker never outlives a
+// clone that imported nothing (MTIX-291.1 M2).
+func (s *Store) ClearRelayCloneJoined(ctx context.Context) error {
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		// Drop the clone-join marker row; absent is fine.
+		_, exErr := tx.ExecContext(ctx, `DELETE FROM meta WHERE key = ?`, relayCloneJoinedKey)
+		return exErr
+	})
+	if err != nil {
+		return fmt.Errorf("clear relay clone joined: %w", err)
+	}
+	return nil
+}
+
+// RelayCloneJoined returns the relay id recorded by RecordRelayCloneJoined, or
+// "" when none is recorded.
+func (s *Store) RelayCloneJoined(ctx context.Context) (string, error) {
+	var id string
+	// Read the clone-join marker, if a clone recorded one.
+	err := s.readDB.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = ?`,
+		relayCloneJoinedKey).Scan(&id)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return "", nil
+	case err != nil:
+		return "", fmt.Errorf("read relay clone joined: %w", err)
+	}
+	return id, nil
+}
+
+// HasRelayCloneStamp reports whether any clone stamp row exists, which only
+// SeedRelayCloneCursor writes: the legacy local fact that this store was
+// created by `relay clone` (MTIX-265).
+func (s *Store) HasRelayCloneStamp(ctx context.Context) (bool, error) {
+	var n int
+	// Count clone stamp rows; any row proves a clone import seeded this store.
+	// The prefix is bound as a parameter with LIKE metacharacters escaped.
+	err := s.readDB.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM meta WHERE key LIKE ? ESCAPE '\'`,
+		strings.NewReplacer(`\`, `\\`, `_`, `\_`, `%`, `\%`).Replace(relayCloneStampPrefix)+"%").Scan(&n)
+	if err != nil {
+		return false, fmt.Errorf("read relay clone stamp rows: %w", err)
+	}
+	return n > 0, nil
 }

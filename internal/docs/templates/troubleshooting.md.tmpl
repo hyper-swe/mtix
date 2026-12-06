@@ -450,9 +450,9 @@ WARN, without `data`, and prints `mtix daemon status --listener`.
 
 **Cause.** The relay's `relay.json` records key rotations in `key_epochs`, and the epochs must strictly increase. An entry that repeats or regresses is refused rather than sorted, because the history is append-only.
 
-**Effect.** While the file is refused, relay data flow stops on every attached peer. Each store keeps its events and nothing is lost.
+**Effect.** A peer that holds a verified copy (`.mtix/relay/relay.verified.json`) keeps publishing and ingesting from it and says so on every tick; `mtix sync doctor` fails the `relay record` row. A peer with no copy stops until the file is repaired. Attach, rotate-key, retire-peer and clone import stay refused. Each store keeps its events and nothing is lost.
 
-**Recovery.** `mtix` does not repair the file. Restore `relay.json` in the relay directory from a known-good copy of the relay medium (a backup, or the copy another peer holds) with its `key_epochs` history intact. Never sort, delete or edit `key_epochs` entries. Then run `mtix sync doctor` until the `relay record` row passes, and `mtix sync relay tick` to resume.
+**Recovery.** `mtix` does not repair the file. Restore `relay.json` in the relay directory from a backup of the relay medium, or by installing `.mtix/relay/relay.verified.json` from the attached peer whose `mtix sync relay status` shows the highest key epoch as `relay.json` with mode 0644 (move the refused file aside, never delete it). Never sort, delete or edit `key_epochs` entries, and never print a key file. Then run `mtix sync doctor` until the `relay record` row passes; it prints the pinned relay id and first-event anchor.
 
 ## Configuration Keys
 

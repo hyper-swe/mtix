@@ -50,6 +50,7 @@ func cloneGuardSnapshot(t *testing.T) string {
 		Positions: map[string]uint64{cloneGuardSnapshotPeer: 5},
 	})
 	require.NoError(t, err)
+	writeCloneRelayRecord(t, relayDir)
 	return relayDir
 }
 

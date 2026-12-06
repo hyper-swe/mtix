@@ -47,6 +47,9 @@ func attachDiagnosticRelay(t *testing.T, authenticated bool) (string, *metadata.
 	require.NoError(t, err)
 	setDiagnosticConfig(t, "sync.relay.dir", dir)
 	setDiagnosticConfig(t, "sync.relay.peer_id", diagnosticSelf)
+	if !authenticated {
+		setDiagnosticConfig(t, "sync.relay.require_auth", "false") // the mode check (FR-21 5.6)
+	}
 	doc, err := metadata.Init(metadata.InitConfig{
 		RelayID: "diagnostic-relay", CreatedAt: time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC),
 		CreatedBy: diagnosticSelf, Projects: []metadata.Project{{Prefix: "TEST", FirstEventHash: "fixture-history"}},
@@ -105,9 +108,16 @@ func TestAppendRelayChecks_AuthenticatedRelay_ReportsEveryCheck(t *testing.T) {
 	require.NoError(t, runCreateAsHybridPeer(t, "Publishable task"))
 	got := appendRelayChecks(t.Context(), DoctorReport{OverallPass: true})
 	require.True(t, got.OverallPass)
+	// The fixture's history anchor is not this store's, so a legacy peer's
+	// handshake fails: the row warns, nothing is recorded (MTIX-291.1 N1).
+	record := got.Checks[1]
+	require.Equal(t, relayRecordRow, record.Name)
+	require.True(t, record.Pass)
+	require.True(t, record.Warn)
+	require.Contains(t, record.Detail, "no verified copy recorded: the handshake failed")
+	got.Checks = append(got.Checks[:1], got.Checks[2:]...)
 	require.Equal(t, []DoctorCheck{
 		{Name: "relay reachable", Pass: true, Detail: dir},
-		{Name: "relay record", Pass: true, Detail: "relay diagnostic-relay, authenticated (experimental)"},
 		{Name: "relay provisional mode", Pass: true, Detail: relayModeRowDetail(false)},
 		{Name: "relay key", Pass: true, Detail: "key epoch 1 present, mode 0600"},
 		{Name: "relay publishing", Pass: true, Detail: "publishing"},
@@ -131,9 +141,9 @@ func TestAppendRelayChecks_InvalidMedium_StopsWithRecovery(t *testing.T) {
 		{"missing directory", "", "mount the relay", false},
 		{"peers symlink", "RELAY_SYMLINK", "remove the offending entry", false},
 		{"peers file", "RELAY_FOREIGN_ENTRY", "remove the offending entry", false},
-		{"missing record", "RELAY_META_ABSENT", "check that the relay directory is reachable", true},
-		{"malformed record", "RELAY_META_CORRUPT", "restore relay.json in the relay directory from a known-good copy", true},
-		{"record symlink", "RELAY_META_SYMLINK", "check that the relay directory is reachable", true},
+		{"missing record", "RELAY_META_ABSENT", "This peer has no verified copy", true},
+		{"malformed record", "RELAY_META_CORRUPT", "restore relay.json in the relay directory from a backup", true},
+		{"record symlink", "RELAY_META_SYMLINK", "This peer has no verified copy", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -170,7 +180,7 @@ func TestAppendRelayChecks_InvalidMedium_StopsWithRecovery(t *testing.T) {
 			require.Len(t, got.Checks, wantRows, "later checks must not run on an invalid medium")
 			last := got.Checks[wantRows-1]
 			require.False(t, last.Pass)
-			require.Contains(t, last.Detail, tt.hint)
+			require.Contains(t, last.Detail+"\n"+last.Fix, tt.hint)
 			if tt.code != "" {
 				require.Contains(t, last.Detail, tt.code)
 			}
@@ -417,12 +427,12 @@ func TestAppendRelayChecks_RegressingKeyEpochs_NamesCauseAndRecovery(t *testing.
 	out, err := json.Marshal(got)
 	require.NoError(t, err)
 	for _, text := range []string{
-		row.Detail,
+		row.Detail + "\n" + row.Fix,
 		string(out),
 	} {
 		for _, want := range []string{
 			"RELAY_META_CORRUPT", "key_epochs not strictly increasing", "epoch 2 after epoch 3",
-			"restore relay.json", "known-good copy", "never sort", "relay data flow stops",
+			"restore relay.json", "backup of the relay medium", "never sort", "relay data flow on this peer stops",
 			"mtix sync doctor", "mtix sync relay tick",
 		} {
 			require.Contains(t, text, want)

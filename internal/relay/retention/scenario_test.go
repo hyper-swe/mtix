@@ -115,7 +115,8 @@ func TestRetirePeer_LeavesTheQuorumAndDoctorWarnedFirst(t *testing.T) {
 		"a flagged peer still blocks pruning until an operator acts")
 
 	// THEN: the operator retires it, and only then does the quorum shrink.
-	require.NoError(t, lifecycle.RetirePeer(relayDir, peerC))
+	_, retireErr := lifecycle.RetirePeer(relayDir, peerC, nil)
+	require.NoError(t, retireErr)
 	doc, err := metadata.Read(relayDir)
 	require.NoError(t, err)
 	in.Retired = lifecycle.RetiredSet(doc)

@@ -61,9 +61,10 @@ func (s *SyncService) runAutoExportMode(ctx context.Context, mtixDir string, pas
 // exportBoard writes the current DB state to .mtix/tasks.json per FR-15.3,
 // without the MTIX-95.31.2 check AutoExport makes first: deterministic
 // export, atomic temp+rename write, then the file hash and the DB hash for
-// conflict detection.
+// conflict detection. It is the explicit rewrite, so it reports a skipped
+// export (ErrExportLockBusy) instead of nil (MTIX-342).
 func (s *SyncService) exportBoard(ctx context.Context, mtixDir string) error {
-	return s.exportBoardProtected(ctx, mtixDir, false)
+	return s.ForceExport(ctx, mtixDir)
 }
 
 func (s *SyncService) exportBoardProtected(ctx context.Context, mtixDir string, protect bool) error {
@@ -85,6 +86,10 @@ const (
 	recordExportRequest contendedMode = iota
 	// exportRequestRecorded logs the automatic warning: the caller already recorded a request.
 	exportRequestRecorded
+	// waitForExportLock is an explicit rewrite (ForceExport): it waits a bounded time
+	// for a busy lock, records a pending request and returns ErrExportLockBusy when
+	// the lock stays busy, so the skip is never reported as a success (MTIX-342).
+	waitForExportLock
 )
 
 func (s *SyncService) exportBoardPass(ctx context.Context, mtixDir string, protect bool) (bool, error) {
@@ -158,16 +163,12 @@ func (s *SyncService) releasePass() { <-s.passGate() }
 
 func (s *SyncService) exportWithFileLock(ctx context.Context, mtixDir string, protect bool, mode contendedMode) (bool, error) {
 	start := s.clock()
-	lockFile, lockErr := s.acquireLock(mtixDir, lockExclusive)
+	lockFile, lockErr := s.acquireExportLock(ctx, mtixDir, mode)
 	if lockErr != nil {
-		// The warning promises a retry, so a durable request must back it.
-		if mode != exportRequestRecorded {
-			if err := s.RequestExport(mtixDir); err != nil {
-				return false, errors.Join(lockErr, fmt.Errorf("record pending export request: %w", err))
-			}
-		}
-		s.logger.Warn(contendedExportWarning, "error", lockErr)
-		return false, nil
+		// A skipped pass reports why: an explicit rewrite returns
+		// ErrExportLockBusy (MTIX-342), an automatic pass logs the warning,
+		// which promises a retry, so a durable request backs it.
+		return false, s.skippedExportLock(mtixDir, mode, lockErr)
 	}
 	defer s.releaseLock(lockFile)
 	if protect {

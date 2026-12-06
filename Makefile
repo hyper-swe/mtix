@@ -25,7 +25,7 @@ TASKS_DB     := .mtix/data/mtix.db
 
 # ─── Phony targets ───
 .PHONY: all build build-go build-web install install-web test test-go test-web \
-        test-race test-race-core test-cover test-all lint lint-go lint-web fmt-check \
+        test-race test-race-core test-faultinject test-cover test-all lint lint-go lint-web fmt-check \
         security-scan security-audit bench fuzz e2e proto-gen docs-gen \
         release-artifacts clean verify preflight embed-check help \
         setup tasks-export tasks-import tasks-sync \
@@ -152,6 +152,12 @@ test-race:
 ## parallel jobs; core plus those shards equal test-race.
 test-race-core:
 	go test $(filter-out github.com/hyper-swe/mtix/cmd/mtix,$(GO_PKGS)) -race -count=1 -timeout 20m
+
+## test-faultinject: Run the real-binary fault-injection suite (build tag
+## faultinject, so test-race and lint-go never compile it) with the race
+## detector (MTIX-64.9.3). Unix only: the relay kill tests use SIGKILL.
+test-faultinject:
+	go test -tags=faultinject -race -count=1 ./e2e/faultinject/
 
 ## relay-gate-mutants: Red-first proof for the FR-21 s11 release gate (MTIX-64.9.2).
 ## Applies one named mutant per scenario (6-10) to a copy of the production file it
@@ -593,6 +599,7 @@ help:
 	@echo "  test-web       Run web tests (Vitest)"
 	@echo "  test-all       Run all tests (Go + web)"
 	@echo "  test-race      Run Go tests with race detector"
+	@echo "  test-faultinject Run the fault-injection suite (tag faultinject, race)"
 	@echo "  test-cover     Run Go tests with coverage"
 	@echo ""
 	@echo "Quality:"

@@ -26,30 +26,38 @@ const (
 // Scheduled time is counted as well as elapsed time: even a frozen or backwards
 // injected clock cannot cause an unbounded loop. Cancellation interrupts waits.
 func (s *SyncService) acquireAutoImportLock(ctx context.Context, dir string) (*os.File, error) {
+	return s.acquireLockWithin(ctx, dir, autoImportLockRetryBudget, ErrAutoImportLockBusy, "auto-import ownership")
+}
+
+// acquireLockWithin is the bounded exclusive-lock retry shared by the
+// automatic import and the explicit rewrite (MTIX-342): it waits at most
+// budget for native contention, wraps busy with the last lock error when the
+// budget is spent, and prefixes every other error with label.
+func (s *SyncService) acquireLockWithin(ctx context.Context, dir string, budget time.Duration, busy error, label string) (*os.File, error) {
 	retryClock := s.clock
 	if s.retryClock != nil {
 		retryClock = s.retryClock
 	}
 	start := retryClock()
-	remaining := autoImportLockRetryBudget
+	remaining := budget
 	for {
 		if err := ctx.Err(); err != nil {
-			return nil, fmt.Errorf("auto-import ownership: %w", err)
+			return nil, fmt.Errorf("%s: %w", label, err)
 		}
 		lock, err := s.acquireLock(dir, lockExclusive)
 		if err == nil {
 			return lock, nil
 		}
 		if !isSyncLockContention(err) {
-			return nil, fmt.Errorf("auto-import ownership: %w", err)
+			return nil, fmt.Errorf("%s: %w", label, err)
 		}
-		remaining = min(remaining, autoImportLockRetryBudget-retryClock().Sub(start))
+		remaining = min(remaining, budget-retryClock().Sub(start))
 		if remaining <= 0 {
-			return nil, fmt.Errorf("auto-import ownership: %w: %w", ErrAutoImportLockBusy, err)
+			return nil, fmt.Errorf("%s: %w: %w", label, busy, err)
 		}
 		delay := min(remaining, autoImportLockRetryInterval)
 		if err := s.retrySleep(ctx, delay); err != nil {
-			return nil, fmt.Errorf("auto-import ownership retry: %w", err)
+			return nil, fmt.Errorf("%s retry: %w", label, err)
 		}
 		remaining -= delay
 	}

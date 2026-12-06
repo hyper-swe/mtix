@@ -5,6 +5,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 
@@ -101,16 +102,54 @@ func runSync(cmd *cobra.Command, fix bool) error {
 	// content being equivalent (MTIX-11). It rewrites tasks.json even while
 	// an auto-import of it is pending, resolving that refusal (MTIX-95.31.2).
 	if fix {
-		if exportErr := app.syncSvc.ForceExport(ctx, app.mtixDir); exportErr != nil {
+		exportErr := app.syncSvc.ForceExport(ctx, app.mtixDir)
+		if errors.Is(exportErr, service.ErrExportLockBusy) {
+			// MTIX-342: the sync lock stayed busy, tasks.json was NOT rewritten.
+			// No success line; --json reports written=false; the error exits non-zero.
+			return reportSyncFixSkipped(exportErr)
+		}
+		if exportErr != nil {
 			return fmt.Errorf("fix: %w", exportErr)
 		}
-		if report != nil && report.InSync {
-			fmt.Println("Sentinels refreshed: tasks.json re-exported from database.")
-		} else {
-			fmt.Println("Sync fixed: tasks.json updated from database.")
-		}
+		return reportSyncFixWritten(report)
 	}
 
+	return nil
+}
+
+// syncFixResult is the --json outcome of mtix sync --fix: written is true
+// only when tasks.json was rewritten (MTIX-342).
+type syncFixResult struct {
+	Written bool   `json:"written"`
+	Reason  string `json:"reason,omitempty"`
+	Message string `json:"message,omitempty"`
+}
+
+// reportSyncFixSkipped reports a --fix whose rewrite was skipped because the
+// sync lock stayed busy (MTIX-342): --json prints written=false with the
+// reason, and the returned error (printed by main, exit non-zero) says
+// tasks.json was not rewritten and how to retry.
+func reportSyncFixSkipped(exportErr error) error {
+	if app.jsonOutput {
+		result := syncFixResult{Reason: "sync_lock_busy", Message: exportErr.Error()}
+		if err := printJSON(result); err != nil {
+			return err
+		}
+	}
+	return fmt.Errorf("fix: %w", exportErr)
+}
+
+// reportSyncFixWritten prints the success line (or, with --json, written=true)
+// after tasks.json was rewritten (MTIX-342).
+func reportSyncFixWritten(report *service.SyncReport) error {
+	switch {
+	case app.jsonOutput:
+		return printJSON(syncFixResult{Written: true})
+	case report != nil && report.InSync:
+		fmt.Println("Sentinels refreshed: tasks.json re-exported from database.")
+	default:
+		fmt.Println("Sync fixed: tasks.json updated from database.")
+	}
 	return nil
 }
 

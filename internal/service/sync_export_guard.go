@@ -181,9 +181,19 @@ func (s *SyncService) exportBlockedByPendingImport(mtixDir string) bool {
 // it, and marks a pending refusal resolved (mtix sync --fix, MTIX-95.31.2).
 // The changes the file on disk carried are dropped, except that a tasks.json
 // that differs from the last export is first kept in data/refused-boards
-// (MTIX-112.17.16.16).
+// (MTIX-112.17.16.16). It returns nil only when tasks.json was written: a
+// sync lock another process holds for the whole bounded wait (2 s) returns
+// ErrExportLockBusy (a model.ErrConflict) with a pending export request
+// recorded and tasks.json untouched (MTIX-342).
 func (s *SyncService) ForceExport(ctx context.Context, mtixDir string) error {
-	return s.exportBoard(ctx, mtixDir)
+	written, err := s.exportBoardPassWith(ctx, mtixDir, false, waitForExportLock)
+	if err != nil {
+		return err
+	}
+	if !written {
+		return ErrExportLockBusy // never report a skipped rewrite as done
+	}
+	return nil
 }
 
 // ResolveRefusalByImport is called after an explicit mtix import of

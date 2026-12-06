@@ -48,7 +48,7 @@ func diagnosticStatusFixture(t *testing.T) relayStatusReport {
 			{PeerID: diagnosticOther, SegmentNo: 3, RS: 29, PubEpoch: 4, Silent: true},
 			{PeerID: diagnosticRetired, SegmentNo: 7, RS: 51, PubEpoch: 2, Retired: true},
 		},
-		Snapshots: []string{snapshot}, ForeignEntries: []string{"notes.txt"},
+		Snapshots: []string{snapshot}, ForeignEntries: []string{"notes.txt"}, MetaSource: "medium",
 	}
 }
 
@@ -65,7 +65,7 @@ func TestCollectRelayStatus_UnauthenticatedFreshStore_ReturnsZeroPositions(t *te
 	require.NoError(t, err)
 	require.Equal(t, relayStatusReport{
 		Dir: dir, RelayID: "diagnostic-relay", Self: diagnosticSelf, PublisherEpoch: 1,
-		Snapshots: []string{},
+		Snapshots: []string{}, MetaSource: "medium",
 	}, got)
 }
 
@@ -218,7 +218,8 @@ func TestNewRelayStatusCmd_OutputModes_ExposeCollectedValues(t *testing.T) {
 				require.Equal(t, want, got)
 				var fields map[string]json.RawMessage
 				require.NoError(t, json.Unmarshal(out.Bytes(), &fields))
-				require.Len(t, fields, 10)
+				require.Len(t, fields, 11, "the ten report fields and meta_source (meta_fallback is omitted while healthy)")
+				require.Contains(t, fields, "meta_source")
 				require.Contains(t, fields, "published_rs")
 				require.Contains(t, fields, "foreign_entries")
 			} else {

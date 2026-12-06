@@ -39,7 +39,8 @@ func newRelayInitCmd() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("mint relay id: %w", err)
 			}
-			res, err := lifecycle.Init(lifecycle.InitRequest{
+			// Init and the verified-copy save run under relay-verified.lock (MTIX-291.1).
+			res, err := initWithCopy(cmd, lifecycle.InitRequest{
 				RelayDir:      args[0],
 				KeysDir:       relayKeysDir(),
 				RelayID:       relayID,
@@ -74,14 +75,16 @@ func newRelayAttachCmd() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("read local project history: %w", err)
 			}
-			res, err := lifecycle.Attach(lifecycle.AttachRequest{
+			// The handshake passes before saveVerifiedCopy records the relay.json
+			// copy (0600, atomic, bound to the canonical relay dir; FR-21 5.6).
+			res, err := attachWithCopy(cmd, lifecycle.AttachRequest{
 				RelayDir:      args[0],
 				KeysDir:       relayKeysDir(),
 				Local:         []metadata.Project{{Prefix: prefix, FirstEventHash: hash}},
 				Authenticated: relayRequireAuth(),
 			})
 			if err != nil {
-				return relayAttachHint(err)
+				return err
 			}
 			// The attach already succeeded: caching the identity is best-effort.
 			cacheIdentityBestEffort(cmd.ErrOrStderr(), func() error { return cacheVerifiedRelay(args[0], res.Relay.RelayID) })
@@ -140,7 +143,7 @@ func newRelayRotateKeyCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			res, err := lifecycle.RotateKey(lifecycle.RotateRequest{
+			res, err := rotateWithCopy(cmd, dir, lifecycle.RotateRequest{
 				RelayDir:     dir,
 				KeysDir:      relayKeysDir(),
 				FromRSByPeer: map[string]uint64{peer: pos.NextRS},
@@ -156,6 +159,8 @@ func newRelayRotateKeyCmd() *cobra.Command {
 				"copy epoch %d to every peer out of band. Keep the OLD epoch installed until\n"+
 					"pruning has passed the boundary — a reader that loses it reads valid history as forged.\n",
 				res.KeyEpoch)
+			old := res.KeyEpoch - 1
+			fmt.Fprintf(cmd.OutOrStdout(), relayKeyRetention+"\n", old, res.KeyEpoch, old, old)
 			return nil
 		},
 	}
@@ -175,7 +180,7 @@ func newRelayRetirePeerCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := lifecycle.RetirePeer(dir, args[0]); err != nil {
+			if err := retireWithCopy(cmd, dir, args[0]); err != nil {
 				return err
 			}
 			fmt.Fprintf(cmd.OutOrStdout(),

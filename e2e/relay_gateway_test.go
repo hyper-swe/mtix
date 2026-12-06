@@ -88,6 +88,14 @@ func TestRelayGate_HybridGateway_ForwardsBothWaysAndAppliesDuplicateOnce(t *test
 	pass := gatewayTick(t, g)
 	require.Equal(t, 2, pass.Ingest.Applied)
 	requireGatewayEvents(t, gateway, fromHub.EventID, fromPeer.EventID)
+	// "Applies duplicate once": the hub event reached the gateway twice (hub, then
+	// relay) and the peer's event once, and each is recorded exactly once.
+	for _, id := range []string{fromHub.EventID, fromPeer.EventID} {
+		require.Equal(t, 1, countRows(t, gateway, "applied_events", id), "applied once: %s", id)
+		require.Equal(t, 1, countRows(t, gateway, "sync_events", id), "journaled once: %s", id)
+	}
+	require.Zero(t, countRows(t, gateway, "relay_forward_pending", fromHub.EventID),
+		"the hub's own event is never queued to be forwarded back to the hub")
 
 	// Drain the same projection used by sync push into the offline hub.
 	outgoing, err := gateway.ReadPendingEvents(t.Context(), 10)

@@ -65,6 +65,36 @@ type StackConfig struct {
 
 	// Now stamps quarantined records at ingest (MTIX-268); nil takes the wall clock.
 	Now func() time.Time
+
+	// LocalDir is this peer's .mtix/relay, where the verified copy of
+	// relay.json lives (FR-21 5.6, MTIX-291.1). Empty keeps the stack
+	// reading the medium alone, with no mode check. When set, Now is
+	// required and the fields below apply.
+	LocalDir string
+
+	// RequireAuth is sync.relay.require_auth: the stack refuses a record
+	// (medium or copy) whose authenticated flag differs.
+	RequireAuth bool
+
+	// LocalProjects returns this store's projects with their history
+	// anchors, for the handshake that precedes recording a copy.
+	LocalProjects func() ([]metadata.Project, error)
+
+	// CloneJoined returns the clone-join marker's relay id ("" if none)
+	// and whether any MTIX-265 clone-stamp row exists: the local facts
+	// that select Joiner mode. A failed Full check never does.
+	CloneJoined func() (marker string, stamped bool, err error)
+
+	// SaveLock takes relay-verified.lock; nil takes none. A held lock
+	// skips the save this pass.
+	SaveLock func() (release func() error, err error)
+
+	// ReadOnly (doctor, status) writes nothing, not even meta-fallback.json.
+	ReadOnly bool
+
+	// Sleep pauses before the one re-read of a refused relay.json; nil
+	// takes time.Sleep.
+	Sleep func(time.Duration)
 }
 
 // Stack is one peer's view of a relay: what it publishes with and what
@@ -85,6 +115,14 @@ type Stack struct {
 
 	// PeersDir is where the peer directories live, for status.
 	PeersDir string
+
+	// MetaSource says where Relay came from: metadata.SourceMedium or
+	// metadata.SourceVerifiedCopy.
+	MetaSource string
+
+	// MetaFallback is set when the stack runs from the verified copy
+	// because the medium's relay.json was refused.
+	MetaFallback *MetaFallback
 }
 
 // Open builds a peer's relay stack from what is on the medium.
@@ -115,10 +153,11 @@ func Open(cfg StackConfig) (*Stack, error) {
 	}
 	cfg.RelayDir = root
 
-	doc, err := metadata.Read(cfg.RelayDir)
+	meta, err := resolveMeta(&cfg, log)
 	if err != nil {
 		return nil, err
 	}
+	doc := meta.doc
 
 	var ring *keyring.Ring
 	var key []byte
@@ -180,7 +219,10 @@ func Open(cfg StackConfig) (*Stack, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Stack{Publisher: pub, Ingestor: in, Relay: doc, PeersDir: peersDir}, nil
+	return &Stack{
+		Publisher: pub, Ingestor: in, Relay: doc, PeersDir: peersDir,
+		MetaSource: meta.source, MetaFallback: meta.fallback,
+	}, nil
 }
 
 // Pass runs one publish-then-ingest pass over this stack.

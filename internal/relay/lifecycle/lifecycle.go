@@ -203,33 +203,13 @@ func Attach(req AttachRequest) (*AttachResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	if doc.Authenticated != req.Authenticated {
-		return nil, fmt.Errorf("%w: relay is %s, this peer is configured %s",
-			ErrModeMismatch, authWord(doc.Authenticated), authWord(req.Authenticated))
-	}
-
-	shared, err := sharedProjects(doc.Projects, req.Local)
-	if err != nil {
-		return nil, err
-	}
-
-	res := &AttachResult{Relay: doc, SharedProjects: shared}
-	if !doc.Authenticated {
-		return res, nil
-	}
-	epoch, ok := doc.CurrentKeyEpoch()
-	if !ok {
-		return nil, fmt.Errorf("%w: relay records no key epoch", metadata.ErrRelayCorrupt)
-	}
-	ring, err := keyring.Load(req.KeysDir)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := ring.For(epoch); err != nil {
-		return nil, err
-	}
-	res.KeyEpoch = epoch
-	return res, nil
+	return Verify(VerifyRequest{
+		Doc:           doc,
+		KeysDir:       req.KeysDir,
+		Local:         req.Local,
+		Authenticated: req.Authenticated,
+		Mode:          VerifyFull,
+	})
 }
 
 // authWord renders a mode for an operator-facing message.
@@ -281,6 +261,13 @@ type RotateRequest struct {
 
 	// Rand is the randomness source for the new key.
 	Rand io.Reader
+
+	// Prior is this peer's verified copy of the record, read by the
+	// caller under relay-verified.lock (MTIX-291.1, FR-21 5.6). When set,
+	// RotateKey refuses before installing any key unless the medium
+	// record is a legal successor of it. Nil means this peer has no
+	// usable copy and nothing is pre-checked.
+	Prior *metadata.Relay
 }
 
 // RotateResult reports the epoch the rotation established.
@@ -305,6 +292,11 @@ func RotateKey(req RotateRequest) (*RotateResult, error) {
 	doc, err := metadata.Read(req.RelayDir)
 	if err != nil {
 		return nil, err
+	}
+	if req.Prior != nil {
+		if err := req.Prior.CheckSuccessor(doc); err != nil {
+			return nil, fmt.Errorf("rotate key: %w", err)
+		}
 	}
 	if !doc.Authenticated {
 		return nil, fmt.Errorf("rotate key: relay is unauthenticated and has no keys to rotate")

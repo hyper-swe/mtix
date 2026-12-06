@@ -13,7 +13,6 @@ import (
 
 	"github.com/hyper-swe/mtix/internal/relay/bootstrap"
 	"github.com/hyper-swe/mtix/internal/relay/ingest"
-	"github.com/hyper-swe/mtix/internal/relay/metadata"
 	"github.com/hyper-swe/mtix/internal/relay/retention"
 	"github.com/hyper-swe/mtix/internal/relay/segment"
 	"github.com/hyper-swe/mtix/internal/relay/tick"
@@ -47,6 +46,20 @@ type relayStatusReport struct {
 	Peers          []relayPeerStatus `json:"peers"`
 	Snapshots      []string          `json:"snapshots"`
 	ForeignEntries []string          `json:"foreign_entries"`
+
+	// MetaSource says where the record shown came from: "medium" or
+	// "verified_copy" (FR-21 5.6); MetaFallback is set in the latter case.
+	MetaSource   string            `json:"meta_source"`
+	MetaFallback *relayMetaFailure `json:"meta_fallback,omitempty"`
+}
+
+// relayMetaFailure is the fallback state shown by status and doctor.
+type relayMetaFailure struct {
+	Code    string    `json:"code"`
+	Reason  string    `json:"reason"`
+	Passes  int       `json:"passes"`
+	FirstAt time.Time `json:"first_at"`
+	LastAt  time.Time `json:"last_at"`
 }
 
 // relayPeerDirs lists the peer ids under a relay, plus entries that do
@@ -69,16 +82,18 @@ func collectRelayStatus(ctx context.Context) (relayStatusReport, error) {
 	if err != nil {
 		return relayStatusReport{}, err
 	}
-	doc, err := metadata.Read(dir)
-	if err != nil {
-		return relayStatusReport{}, err
-	}
 	self, err := relayPeerID()
 	if err != nil {
 		return relayStatusReport{}, err
 	}
+	res, err := resolveRelayRecord(dir, self)
+	if err != nil {
+		return relayStatusReport{}, err
+	}
+	doc := res.Relay
 	rep := relayStatusReport{
 		Dir: dir, RelayID: doc.RelayID, Authenticated: doc.Authenticated, Self: self,
+		MetaSource: res.Source, MetaFallback: relayMetaFailureOf(res),
 	}
 	if epoch, ok := doc.CurrentKeyEpoch(); ok {
 		rep.KeyEpoch = epoch
@@ -166,6 +181,10 @@ func printRelayStatus(cmd *cobra.Command, rep relayStatusReport) {
 		fmt.Fprintf(out, ", key epoch %d", rep.KeyEpoch)
 	}
 	fmt.Fprintf(out, ")\n")
+	if fb := rep.MetaFallback; fb != nil {
+		fmt.Fprintf(out, "%s: relay.json refused (%s); this record is this peer's verified copy (%d fallback passes since %s)\n  fix: %s\n",
+			fb.Code, oneLine(fb.Reason), fb.Passes, fb.FirstAt.Format(time.RFC3339), relayMetaFallbackFix(fb.Code))
+	}
 	fmt.Fprintf(out, "this peer %s: published through rs %d, publisher epoch %d\n",
 		rep.Self, rep.PublishedRS, rep.PublisherEpoch)
 

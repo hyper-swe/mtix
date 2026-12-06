@@ -11,27 +11,39 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// retire and rejoin run the operator steps with no stored copy (a legacy
+// peer), keeping the roster tests on the roster.
+func retire(relayDir, peer string) error {
+	_, err := lifecycle.RetirePeer(relayDir, peer, nil)
+	return err
+}
+
+func rejoin(relayDir, peer string) error {
+	_, err := lifecycle.RejoinPeer(relayDir, peer, nil)
+	return err
+}
+
 // TestRetirePeer_AppendsToTheRoster covers `relay retire-peer`.
 func TestRetirePeer_AppendsToTheRoster(t *testing.T) {
 	relayDir, keysDir := dirs(t)
 	_, err := lifecycle.Init(initReq(relayDir, keysDir))
 	require.NoError(t, err)
 
-	require.NoError(t, lifecycle.RetirePeer(relayDir, peerB))
+	require.NoError(t, retire(relayDir, peerB))
 
 	doc, err := metadata.Read(relayDir)
 	require.NoError(t, err)
 	require.Equal(t, []string{peerB}, doc.RetiredPeers)
 
 	t.Run("retiring twice is idempotent, not an error", func(t *testing.T) {
-		require.NoError(t, lifecycle.RetirePeer(relayDir, peerB))
+		require.NoError(t, retire(relayDir, peerB))
 		doc, err := metadata.Read(relayDir)
 		require.NoError(t, err)
 		require.Equal(t, []string{peerB}, doc.RetiredPeers, "the roster is a set")
 	})
 
 	t.Run("and a second peer joins the roster", func(t *testing.T) {
-		require.NoError(t, lifecycle.RetirePeer(relayDir, "aaaaaaaaaaaaaaaa"))
+		require.NoError(t, retire(relayDir, "aaaaaaaaaaaaaaaa"))
 		doc, err := metadata.Read(relayDir)
 		require.NoError(t, err)
 		require.ElementsMatch(t, []string{peerB, "aaaaaaaaaaaaaaaa"}, doc.RetiredPeers)
@@ -46,10 +58,10 @@ func TestRetirePeer_Refusals(t *testing.T) {
 	require.NoError(t, err)
 
 	t.Run("a malformed peer id", func(t *testing.T) {
-		require.Error(t, lifecycle.RetirePeer(relayDir, "NOT A PEER"))
+		require.Error(t, retire(relayDir, "NOT A PEER"))
 	})
 	t.Run("an unreadable relay", func(t *testing.T) {
-		require.Error(t, lifecycle.RetirePeer(t.TempDir(), peerB))
+		require.Error(t, retire(t.TempDir(), peerB))
 	})
 }
 
@@ -64,30 +76,30 @@ func TestRejoinPeer_ClearsRetirement(t *testing.T) {
 	relayDir, keysDir := dirs(t)
 	_, err := lifecycle.Init(initReq(relayDir, keysDir))
 	require.NoError(t, err)
-	require.NoError(t, lifecycle.RetirePeer(relayDir, peerB))
+	require.NoError(t, retire(relayDir, peerB))
 
-	require.NoError(t, lifecycle.RejoinPeer(relayDir, peerB))
+	require.NoError(t, rejoin(relayDir, peerB))
 
 	doc, err := metadata.Read(relayDir)
 	require.NoError(t, err)
 	require.Empty(t, doc.RetiredPeers)
 
 	t.Run("rejoining a peer that was never retired is a no-op", func(t *testing.T) {
-		require.NoError(t, lifecycle.RejoinPeer(relayDir, peerB))
+		require.NoError(t, rejoin(relayDir, peerB))
 	})
 
 	t.Run("a malformed peer id is refused", func(t *testing.T) {
-		require.Error(t, lifecycle.RejoinPeer(relayDir, "NOT A PEER"))
+		require.Error(t, rejoin(relayDir, "NOT A PEER"))
 	})
 
 	t.Run("an unreadable relay is reported", func(t *testing.T) {
-		require.Error(t, lifecycle.RejoinPeer(t.TempDir(), peerB))
+		require.Error(t, rejoin(t.TempDir(), peerB))
 	})
 
 	t.Run("and only that peer leaves the roster", func(t *testing.T) {
-		require.NoError(t, lifecycle.RetirePeer(relayDir, peerB))
-		require.NoError(t, lifecycle.RetirePeer(relayDir, "aaaaaaaaaaaaaaaa"))
-		require.NoError(t, lifecycle.RejoinPeer(relayDir, peerB))
+		require.NoError(t, retire(relayDir, peerB))
+		require.NoError(t, retire(relayDir, "aaaaaaaaaaaaaaaa"))
+		require.NoError(t, rejoin(relayDir, peerB))
 
 		doc, err := metadata.Read(relayDir)
 		require.NoError(t, err)
@@ -101,7 +113,7 @@ func TestRetiredPeers_IsTheQuorumView(t *testing.T) {
 	relayDir, keysDir := dirs(t)
 	_, err := lifecycle.Init(initReq(relayDir, keysDir))
 	require.NoError(t, err)
-	require.NoError(t, lifecycle.RetirePeer(relayDir, peerB))
+	require.NoError(t, retire(relayDir, peerB))
 
 	doc, err := metadata.Read(relayDir)
 	require.NoError(t, err)

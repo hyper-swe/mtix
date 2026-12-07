@@ -47,5 +47,11 @@ func openEnrolGuardedStore(root string, logger *slog.Logger) (*sqlite.Store, err
 	if !info.IsDir() {
 		return nil, fmt.Errorf("the board data path is not a directory: %w", model.ErrInvalidInput)
 	}
-	return sqlite.New(filepath.Join(data, "mtix.db"), logger)
+	return openProjectStore(data, filepath.Join(root, ".mtix"), logger)
+}
+
+// openProjectStore keeps the transport configuration tied to its project even
+// when enrolment opens a scratch clone or a moved data directory.
+func openProjectStore(dataDir, mtixDir string, logger *slog.Logger) (*sqlite.Store, error) {
+	return sqlite.NewWithDecisionTransports(filepath.Join(dataDir, "mtix.db"), logger, decisionTransports(mtixDir))
 }

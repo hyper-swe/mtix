@@ -53,6 +53,10 @@ func (s *Store) populateSchema(ctx context.Context, conn *sql.Tx, randomID func(
 	if existing != 0 {
 		return nil
 	}
+	// Install the local decision projection without advancing the shared schema version.
+	if _, err := conn.ExecContext(ctx, decisionDDL); err != nil {
+		return fmt.Errorf("create decision tables: %w", err)
+	}
 	id, err := randomID()
 	if err != nil {
 		return fmt.Errorf("generate store instance id: %w", err)

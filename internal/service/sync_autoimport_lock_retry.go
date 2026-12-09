@@ -34,6 +34,12 @@ func (s *SyncService) acquireAutoImportLock(ctx context.Context, dir string) (*o
 // budget for native contention, wraps busy with the last lock error when the
 // budget is spent, and prefixes every other error with label.
 func (s *SyncService) acquireLockWithin(ctx context.Context, dir string, budget time.Duration, busy error, label string) (*os.File, error) {
+	return s.acquireWithin(ctx, budget, busy, label, func() (*os.File, error) { return s.acquireLock(dir, lockExclusive) })
+}
+
+// acquireWithin is acquireLockWithin for any lock: try makes one non-blocking
+// attempt (MTIX-130.20.5 retries the export pass lock the same way).
+func (s *SyncService) acquireWithin(ctx context.Context, budget time.Duration, busy error, label string, try func() (*os.File, error)) (*os.File, error) {
 	retryClock := s.clock
 	if s.retryClock != nil {
 		retryClock = s.retryClock
@@ -44,7 +50,7 @@ func (s *SyncService) acquireLockWithin(ctx context.Context, dir string, budget 
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("%s: %w", label, err)
 		}
-		lock, err := s.acquireLock(dir, lockExclusive)
+		lock, err := try()
 		if err == nil {
 			return lock, nil
 		}

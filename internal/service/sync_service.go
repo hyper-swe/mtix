@@ -54,6 +54,9 @@ type SyncService struct {
 	// fileIdentity reads the change time, inode and device of a stat; nil uses
 	// the platform's. A test injects "no identity" (MTIX-130.20.2).
 	fileIdentity func(os.FileInfo) (int64, uint64, uint64, bool)
+	// buildUnderExportLock is a test-only switch: build the board under the
+	// exclusive sync lock, as before MTIX-130.20.5, to pin the locked fallback.
+	buildUnderExportLock bool
 
 	autoSync AutoSyncConfig // sync.auto_sync; nil reads as the default, on (MTIX-95.31.2)
 	notices  io.Writer      // user-facing auto-import notices, stderr by default (MTIX-95.31.2)

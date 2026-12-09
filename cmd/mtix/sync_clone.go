@@ -183,12 +183,14 @@ func cloneLoop(ctx context.Context, stderr io.Writer,
 ) (int, int, error) {
 	totalPulled := 0
 	batches := 0
+	var atHead bool
 	page := newPageCursor(after)
 	for {
 		events, hasMore, err := pool.PullEvents(ctx, page.at, batchSize)
 		if err != nil {
 			return totalPulled, batches, fmt.Errorf("pull batch %d: %w", batches+1, err)
 		}
+		atHead = !hasMore
 		if len(events) == 0 {
 			break
 		}
@@ -224,7 +226,7 @@ func cloneLoop(ctx context.Context, stderr io.Writer,
 		return totalPulled, batches, fmt.Errorf("quarantine retry: %w", err)
 	}
 	totalPulled += retried.applied
-	if err := finishClonePullCursor(ctx, store, page.at); err != nil {
+	if err := finishClonePullCursor(ctx, store, page.at, atHead); err != nil {
 		return totalPulled, batches, fmt.Errorf("pull cursor write: %w", err)
 	}
 	return totalPulled, batches, nil

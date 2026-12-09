@@ -53,6 +53,11 @@ func invalidateRenamedDecisionIndex(ctx context.Context, tx *sql.Tx) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM decision_index_meta WHERE id = 1`); err != nil {
 		return fmt.Errorf("invalidate decision index after rename: %w", err)
 	}
+	// Drop this writer's cached identity verdict so the next write sees the loss
+	// (TEMP state rolls back with this transaction).
+	if _, err := tx.ExecContext(ctx, `DROP TABLE IF EXISTS temp.decision_checked`); err != nil {
+		return fmt.Errorf("reset decision writer witness after rename: %w", err)
+	}
 	return nil
 }
 

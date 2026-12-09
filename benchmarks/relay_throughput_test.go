@@ -49,6 +49,7 @@ var relayKey = []byte("fr21-benchmark-fixed-key-32-bytes")
 // relayRig is a store plus the segment directory its publisher writes.
 type relayRig struct {
 	store  *sqlite.Store
+	dbPath string
 	segDir string
 	made   int
 }
@@ -56,14 +57,15 @@ type relayRig struct {
 func newRelayRig(tb testing.TB) *relayRig {
 	tb.Helper()
 	root := tb.TempDir()
-	st, err := sqlite.New(filepath.Join(root, "relay-bench.db"), slog.New(
+	dbPath := filepath.Join(root, "relay-bench.db")
+	st, err := sqlite.New(dbPath, slog.New(
 		slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})))
 	require.NoError(tb, err)
 	tb.Cleanup(func() { _ = st.Close() })
 
 	segDir := filepath.Join(root, "segments")
 	require.NoError(tb, os.MkdirAll(segDir, 0o700))
-	return &relayRig{store: st, segDir: segDir}
+	return &relayRig{store: st, dbPath: dbPath, segDir: segDir}
 }
 
 // journal creates n nodes, journalling n events.

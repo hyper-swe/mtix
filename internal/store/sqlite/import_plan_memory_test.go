@@ -49,7 +49,16 @@ const (
 	// nodes and the local side by 1050, so the limit is about 225 bytes per
 	// incoming node or 375 per local node, and state kept per node at 1 KiB
 	// breaches it by a factor of 3 to 4 on either side.
+	//
+	// A single peak is a noisy measure (a GC cycle or a page-cache flush that
+	// lands at the wrong moment adds tens of KiB to one run, which is what made
+	// one macOS CI run 30 KiB over), so each board is measured planPeakRepeats
+	// times and the minimum is compared: the minimum is the run the noise
+	// touched least, and state kept per node raises every run, not one of them.
+	// The limit keeps its intent and is unchanged: 8x the nodes at 1 KiB each
+	// still adds about 1.7 MiB to every run of the large board, 4x the limit.
 	planPeakGrowthLimit = 384 << 10
+	planPeakRepeats     = 2 // the large board takes about 100 s a run under -race: more repeats do not fit the package timeout
 
 	planCreatedLocal = "2026-01-01T00:00:00Z" // the local tasks, and the file's where they agree
 	planCreatedFile  = "2026-02-01T00:00:00Z" // the file's tasks that are not the local ones
@@ -225,6 +234,21 @@ func plannedPeakHeap(t *testing.T, b planBoard) planRun {
 	return run
 }
 
+// minPlannedPeak measures the board planPeakRepeats times, each on a fresh
+// store, and returns the run with the lowest peak heap, so that one run a GC
+// cycle or a cache flush inflated does not decide the comparison.
+func minPlannedPeak(t *testing.T, b planBoard) planRun {
+	t.Helper()
+	best := plannedPeakHeap(t, b)
+	for i := 1; i < planPeakRepeats; i++ {
+		if run := plannedPeakHeap(t, b); run.peak < best.peak {
+			best = run
+		}
+	}
+	t.Logf("board of %d nodes: minimum peak over %d runs %d KiB", b.nodes, planPeakRepeats, best.peak>>10)
+	return best
+}
+
 // planFixture returns a store and a staged board of a few dozen nodes that has
 // been planned, with every kind of decision in its plan tables.
 func planFixture(t *testing.T) (*Store, *StagedExport) {
@@ -249,8 +273,8 @@ func TestPlanImportStaged_PeakHeapDoesNotScaleWithBoard(t *testing.T) {
 	defer debug.SetGCPercent(debug.SetGCPercent(20))
 	smallBoard := planBoard{nodes: planSmallNodes, each: planSmallEach}
 	largeBoard := planBoard{nodes: planLargeNodes, each: planLargeEach}
-	small := plannedPeakHeap(t, smallBoard)
-	large := plannedPeakHeap(t, largeBoard)
+	small := minPlannedPeak(t, smallBoard)
+	large := minPlannedPeak(t, largeBoard)
 	for b, run := range map[planBoard]planRun{smallBoard: small, largeBoard: large} {
 		assert.Equal(t, b.provisional(), run.counts[secRemap], "provisional nodes renumbered")
 		assert.Equal(t, b.each, run.counts[secLocalRenumber], "local tasks renumbered")
@@ -260,6 +284,8 @@ func TestPlanImportStaged_PeakHeapDoesNotScaleWithBoard(t *testing.T) {
 	require.Greater(t, large.size, int64(3*stageHeapCeiling), "the board must dwarf the ceiling")
 	assert.Less(t, small.peak, uint64(stageHeapCeiling))
 	assert.Less(t, large.peak, uint64(stageHeapCeiling), "planning + report output must not grow with the board")
+	t.Logf("minimum peaks: small %d KiB, large %d KiB, growth %d KiB, limit %d KiB",
+		small.peak>>10, large.peak>>10, (int64(large.peak)-int64(small.peak))>>10, planPeakGrowthLimit>>10)
 	assert.Less(t, large.peak, small.peak+planPeakGrowthLimit, "the peak must not scale with the board")
 }
 

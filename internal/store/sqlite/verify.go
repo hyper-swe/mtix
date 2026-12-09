@@ -6,6 +6,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"math"
 )
@@ -134,14 +135,16 @@ func (s *Store) verifySequences(ctx context.Context, result *VerifyResult) error
 			"SELECT value FROM sequences WHERE key = ?", key,
 		).Scan(&storedSeq)
 
-		if err == sql.ErrNoRows || !storedSeq.Valid {
+		// A read failure is returned before any NULL or row test, so it is
+		// never reported as a missing counter (MTIX-298).
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("query sequence %s: %w", key, err)
+		}
+		if errors.Is(err, sql.ErrNoRows) || !storedSeq.Valid {
 			result.SequenceOK = false
 			result.Errors = append(result.Errors,
 				fmt.Sprintf("sequence_check: missing sequence for key %s (max_seq=%d)", key, maxSeq))
 			continue
-		}
-		if err != nil {
-			return fmt.Errorf("query sequence %s: %w", key, err)
 		}
 
 		if int(storedSeq.Int64) < maxSeq {

@@ -59,8 +59,12 @@ func (s *Store) PullMovesSince(ctx context.Context, mark int64) (moves []PullMov
 			return nil, fmt.Errorf("scan a move of a pull: %w", err)
 		}
 		m := PullMove{Title: derefString(title), UID: derefString(uid)}
-		if json.Unmarshal([]byte(derefString(oldV)), &m.OldID) != nil || json.Unmarshal([]byte(derefString(newV)), &m.NewID) != nil {
+		var okOld, okNew bool
+		if m.OldID, okOld = decodeMoveID(oldV); !okOld {
 			continue // an entry that is not a number change (null, malformed): not a move
+		}
+		if m.NewID, okNew = decodeMoveID(newV); !okNew {
+			continue
 		}
 		moves = append(moves, m)
 	}
@@ -68,6 +72,22 @@ func (s *Store) PullMovesSince(ctx context.Context, mark int64) (moves []PullMov
 		return nil, fmt.Errorf("iterate the moves of a pull: %w", err)
 	}
 	return moves, nil
+}
+
+// decodeMoveID reads one side of a display_path history change: a JSON string
+// holding a non-empty id. It reports false for SQL NULL, malformed or non-string
+// JSON and for an empty id. JSON null is among those: Go decodes null into a
+// string without error and leaves it empty, so the empty check is what skips it
+// (MTIX-297).
+func decodeMoveID(raw *string) (string, bool) {
+	if raw == nil {
+		return "", false
+	}
+	var id string
+	if json.Unmarshal([]byte(*raw), &id) != nil || id == "" {
+		return "", false
+	}
+	return id, true
 }
 
 // derefString returns *s, or "" for nil.

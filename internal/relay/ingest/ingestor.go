@@ -60,6 +60,7 @@ type KeySelector interface {
 // path rather than to reimplement any of it.
 type Store interface {
 	ApplyRelayEvent(context.Context, *sql.Tx, *model.SyncEvent) error
+	CompleteDecisionCatchUp(context.Context, bool) error
 	RelayIngestCursor(ctx context.Context, peerID string) (sqlite.RelayIngestPosition, error)
 	AdvanceRelayIngestCursor(ctx context.Context, peerID string, pos sqlite.RelayIngestPosition) error
 	// RelayCloneStampEpoch is the epoch a snapshot stamped for a peer, read
@@ -132,6 +133,8 @@ type Stats struct {
 	// fatal is a local store failure met while refusing a record: the
 	// poll stops and returns it, with the cursor still before the record.
 	fatal error
+	// unreadTail records a segment that has not finished arriving.
+	unreadTail bool
 
 	// ForeignEntries are names under peers/ that are not peer ids.
 	// Reported, never parsed and never removed.
@@ -202,6 +205,9 @@ func (in *Ingestor) IngestAll(ctx context.Context) (Stats, error) {
 		}
 		stats.BootstrapFloorInitialized = true
 	}
+	if stats.Applied == 0 && stats.Quarantined == 0 && len(stats.Stalls) == 0 && !stats.unreadTail {
+		return stats, in.cfg.Store.CompleteDecisionCatchUp(ctx, true)
+	}
 	return stats, nil
 }
 
@@ -264,6 +270,7 @@ func (in *Ingestor) ingestPeer(ctx context.Context, peer segment.PeerDir, stats 
 			turn.next = &unread[i+1]
 		}
 		outcome, stop := in.ingestSegment(ctx, peer.PeerID, turn, stats)
+		stats.noteTail(outcome)
 		if !stop && outcome.Verdict == nil {
 			walk.step(outcome)
 		}
@@ -468,4 +475,10 @@ func (in *Ingestor) advance(ctx context.Context, peerID string, position Positio
 		return position, err
 	}
 	return next, nil
+}
+
+// noteTail remembers that a segment's tail has not finished arriving, which
+// withholds the decision baseline for this poll.
+func (s *Stats) noteTail(o Outcome) {
+	s.unreadTail = s.unreadTail || o.Truncated
 }

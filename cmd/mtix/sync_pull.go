@@ -211,6 +211,8 @@ func pullThenSweep(ctx context.Context, in pullIngest, hub pullSweepHub,
 ) (pullOutcome, error) {
 	out := pullOutcome{stage: "pull loop"}
 	var err error
+	var atHead bool
+	in.atHubHead = &atHead
 	if out.pulled, out.batches, err = pullLoop(ctx, in, hub, st, since, limit); err != nil {
 		return out, err
 	}
@@ -218,13 +220,18 @@ func pullThenSweep(ctx context.Context, in pullIngest, hub pullSweepHub,
 	if out.sweep, err = sweepLateEvents(ctx, in, hub, st, limit); err != nil {
 		return out, err
 	}
-	if in.receipt == nil && out.pulled+out.sweep.Recovered == 0 {
-		return out, nil
+	if in.receipt != nil || out.pulled+out.sweep.Recovered != 0 {
+		retry, retryErr := retryQuarantinedEvents(ctx, in, st, limit)
+		out.retried = retry.applied
+		if retryErr != nil {
+			out.stage = "quarantine retry"
+			return out, retryErr
+		}
 	}
-	retry, err := retryQuarantinedEvents(ctx, in, st, limit)
-	out.retried = retry.applied
-	if err != nil {
-		out.stage = "quarantine retry"
+	if atHead && out.sweep.Completed {
+		if err = st.CompleteDecisionCatchUp(ctx, false); err != nil {
+			out.stage = "complete pull"
+		}
 	}
 	return out, err
 }
@@ -254,6 +261,9 @@ func pullLoop(ctx context.Context, in pullIngest,
 		}
 		in.receipt.events(events)
 		in.receipt.cursorPage(len(events), hasMore)
+		if in.atHubHead != nil {
+			*in.atHubHead = !hasMore
+		}
 		if len(events) == 0 {
 			break
 		}

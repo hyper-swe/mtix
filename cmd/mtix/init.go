@@ -17,7 +17,6 @@ import (
 	"github.com/hyper-swe/mtix/internal/mcp"
 	"github.com/hyper-swe/mtix/internal/model"
 	"github.com/hyper-swe/mtix/internal/service"
-	"github.com/hyper-swe/mtix/internal/store/sqlite"
 )
 
 // newInitCmd creates the mtix init command per FR-6.3.
@@ -89,7 +88,7 @@ func runInit(prefix string) error {
 
 	// Initialize SQLite database.
 	dbDir := filepath.Join(mtixDir, "data")
-	store, err := sqlite.New(dbDir, app.logger)
+	store, err := openProjectStore(dbDir, mtixDir, app.logger)
 	if err != nil {
 		return fmt.Errorf("initialize database: %w", err)
 	}

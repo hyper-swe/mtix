@@ -55,10 +55,12 @@ func inStoredYearRange(t time.Time) bool {
 // stores its own apply time, so a comment's created_at, its position among
 // the node's annotations and the node's updated_at, or a terminal closed_at,
 // can differ between replicas.
-func eventTime(wallClockMS int64, applyTime time.Time) time.Time {
+// UUIDv7 decision times omit the apply-time fallback to retain the full
+// timestamp carried by the immutable ID (ADR-008 §3.3).
+func eventTime(wallClockMS int64, applyTime ...time.Time) time.Time {
 	t := time.UnixMilli(wallClockMS).UTC()
-	if !inStoredYearRange(t) {
-		return applyTime.UTC()
+	if len(applyTime) != 0 && !inStoredYearRange(t) {
+		return applyTime[0].UTC()
 	}
 	return t
 }

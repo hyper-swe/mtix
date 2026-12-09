@@ -39,15 +39,22 @@ import (
 // board and keep what they could read.
 // The secrets content is only tested for presence, never read out.
 func collectHubEvidence() (service.HubEvidence, error) {
-	var ev service.HubEvidence
 	dir, err := relayDirChecked()
 	if err != nil {
-		return ev, err
+		return service.HubEvidence{}, err
 	}
-	ev.ConfigKeys = dir != ""
-	if app.configSvc != nil {
+	ev, err := collectHubOnlyEvidence(app.mtixDir, app.configSvc)
+	ev.ConfigKeys = ev.ConfigKeys || dir != ""
+	return ev, err
+}
+
+// collectHubOnlyEvidence omits relay configuration so a relay drain cannot
+// establish a baseline on a board still waiting for its hub.
+func collectHubOnlyEvidence(mtixDir string, config *service.ConfigService) (service.HubEvidence, error) {
+	var ev service.HubEvidence
+	if config != nil {
 		for _, key := range []string{"sync.enabled", "sync.endpoint"} {
-			v, getErr := app.configSvc.Get(key)
+			v, getErr := config.Get(key)
 			if getErr != nil {
 				return ev, fmt.Errorf("read %s: %w", key, getErr)
 			}
@@ -56,19 +63,19 @@ func collectHubEvidence() (service.HubEvidence, error) {
 			}
 		}
 	}
-	if app.mtixDir == "" {
+	if mtixDir == "" {
 		return ev, nil
 	}
 	// Read before the secrets file, so evidence returned beside an error has it.
 	ev.EnvDSNExported = os.Getenv(transport.EnvDSN) != ""
-	body, _, secretsErr := transport.ReadSecretsFile(app.mtixDir)
+	body, _, secretsErr := transport.ReadSecretsFile(mtixDir)
 	switch {
 	case secretsErr == nil:
 		ev.SecretsDSN = strings.TrimSpace(body) != ""
 	case errors.Is(secretsErr, os.ErrNotExist):
 		// ReadSecretsFile follows links: a dangling link reads as absent, but
 		// something is there that cannot be read, so it is not "no evidence".
-		path := filepath.Join(app.mtixDir, transport.SecretsFilename)
+		path := filepath.Join(mtixDir, transport.SecretsFilename)
 		if _, lstatErr := os.Lstat(path); lstatErr == nil {
 			return ev, fmt.Errorf("the secrets file %s is a dangling link: %w", path, secretsErr)
 		}
@@ -79,7 +86,7 @@ func collectHubEvidence() (service.HubEvidence, error) {
 	// file with the wrong mode, even an empty one) was always counted by the
 	// replace guards, and is only transient evidence: the mark follows a DSN in
 	// the secrets file by its content, as before.
-	if _, srcErr := transport.Source(app.mtixDir); srcErr != nil && !errors.Is(srcErr, transport.ErrDSNNotConfigured) {
+	if _, srcErr := transport.Source(mtixDir); srcErr != nil && !errors.Is(srcErr, transport.ErrDSNNotConfigured) {
 		ev.DSNRefused = true
 	}
 	return ev, nil
@@ -272,4 +279,20 @@ func hubMarkConnected() bool {
 	evidence, _ := collectHubEvidence() // a stored mark, applied events and what was read still count
 	status, err := service.NewHubMarkService(app.store).Inspect(context.Background(), evidence)
 	return err == nil && status.Connected
+}
+
+// decisionTransports reads board configuration only while the first catch-up is pending.
+func decisionTransports(mtixDir string) func() (bool, bool, error) {
+	return func() (bool, bool, error) {
+		config, err := service.NewConfigService(filepath.Join(mtixDir, "config.yaml"))
+		if err != nil {
+			return false, false, err
+		}
+		dir, err := config.Get("sync.relay.dir")
+		if err != nil {
+			return false, false, err
+		}
+		ev, err := collectHubOnlyEvidence(mtixDir, config)
+		return ev.ConfigKeys || ev.SecretsDSN || ev.DSNRefused, dir != "", err
+	}
 }

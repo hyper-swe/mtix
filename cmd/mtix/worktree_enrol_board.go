@@ -32,7 +32,7 @@ func withBoardStore(logger *slog.Logger, root, dataDir string, fn func(*sqlite.S
 	if err != nil {
 		return fmt.Errorf("load the worktree config: %w", err)
 	}
-	return withStoreAt(logger, dataDir, func(st *sqlite.Store) error {
+	return withStoreAt(logger, dataDir, filepath.Join(root, ".mtix"), func(st *sqlite.Store) error {
 		st.SetHistoryExportSource(cfg.HistoryExport)
 		st.SetProgressWeightedSource(cfg.ProgressWeighted)
 		st.SetWriterVersion(version)

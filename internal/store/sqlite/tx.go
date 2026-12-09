@@ -48,6 +48,11 @@ func (s *Store) withWriteTx(ctx context.Context, fn func(tx *sql.Tx) error, noti
 		return s.classifyWriteError(wrapBusyError(fmt.Errorf("begin transaction: %w", err)))
 	}
 	defer wtx.Release(ctx)
+	defer func() {
+		if !wtx.released {
+			s.decisions.rebuilding.Store(false)
+		}
+	}()
 	tx := wtx.Tx
 
 	defer func() {
@@ -63,7 +68,8 @@ func (s *Store) withWriteTx(ctx context.Context, fn func(tx *sql.Tx) error, noti
 		}
 	}()
 
-	if err = fn(tx); err != nil {
+	err = s.maintainDecisions(ctx, tx, fn)
+	if err != nil {
 		if rbErr := tx.Rollback(); rbErr != nil {
 			// Both the original error and rollback error matter.
 			return s.classifyWriteError(fmt.Errorf("rollback failed (%w) after error: %w", rbErr, err))
@@ -76,6 +82,7 @@ func (s *Store) withWriteTx(ctx context.Context, fn func(tx *sql.Tx) error, noti
 		return s.classifyWriteError(wrapBusyError(err))
 	}
 
+	s.decisions.rebuilding.Store(false)
 	wtx.Release(ctx) // the callbacks below write on the pool, so the connection must be free
 	if notify {
 		s.notifyCommitted(ctx)

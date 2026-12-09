@@ -11,6 +11,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
@@ -18,6 +19,7 @@ import (
 	"github.com/hyper-swe/mtix/internal/oplocal"
 	"github.com/hyper-swe/mtix/internal/service"
 	"github.com/hyper-swe/mtix/internal/store/postgres/transport"
+	"github.com/hyper-swe/mtix/internal/store/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -414,4 +416,73 @@ func mustCollectHubEvidence(t *testing.T) service.HubEvidence {
 	ev, err := collectHubEvidence()
 	require.NoError(t, err)
 	return ev
+}
+
+func TestDecisionTransports_ProjectConfiguration(t *testing.T) {
+	t.Setenv(transport.EnvDSN, "postgres://ambient")
+	for _, tc := range []struct {
+		name, key, value string
+		hub, relay       bool
+	}{
+		{"local", "", "", false, false}, {"enabled", "sync.enabled", "true", true, false}, {"endpoint", "sync.endpoint", "hub", true, false}, {"secrets", "", "", true, false}, {"relay", "sync.relay.dir", "relay", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tc.key != "" {
+				cfg, err := service.NewConfigService(filepath.Join(dir, "config.yaml"))
+				require.NoError(t, err)
+				_, err = cfg.Set(tc.key, tc.value)
+				require.NoError(t, err)
+			}
+			if tc.name == "secrets" {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, transport.SecretsFilename), []byte("postgres://project"), 0600))
+			}
+			hub, relay, err := decisionTransports(dir)()
+			require.NoError(t, err)
+			require.Equal(t, tc.hub, hub)
+			require.Equal(t, tc.relay, relay)
+		})
+	}
+}
+
+func TestDecisionTransports_ProjectStoreOpeners(t *testing.T) {
+	for _, entry := range []string{"root", "enrol", "worktree", "temporary clone"} {
+		t.Run(entry, func(t *testing.T) {
+			saveAndResetApp(t)
+			identityOperatorState(t)
+			root := t.TempDir()
+			t.Chdir(root)
+			app.logger = slog.Default()
+			// Exercise init's fresh-store constructor before configuring this board.
+			require.NoError(t, runInit("TEST"))
+			dir := filepath.Join(root, ".mtix")
+			cfg, err := service.NewConfigService(filepath.Join(dir, "config.yaml"))
+			require.NoError(t, err)
+			_, err = cfg.Set("sync.enabled", "true")
+			require.NoError(t, err)
+			t.Setenv(transport.EnvDSN, "")
+			check := func(st *sqlite.Store) error {
+				var at sql.NullString
+				require.NoError(t, st.CompleteDecisionCatchUp(t.Context(), true))
+				require.NoError(t, st.QueryRow(t.Context(), "SELECT baseline_at FROM decision_local_meta").Scan(&at))
+				require.False(t, at.Valid, "a relay drain cannot finish this project's hub catch-up")
+				return nil
+			}
+			switch entry {
+			case "root":
+				require.NoError(t, initApp(newRootCmd(), ""))
+				t.Cleanup(func() { require.NoError(t, app.store.Close()) })
+				require.NoError(t, check(app.store))
+			case "enrol":
+				st, e := openEnrolGuardedStore(root, app.logger)
+				require.NoError(t, e)
+				t.Cleanup(func() { require.NoError(t, st.Close()) })
+				require.NoError(t, check(st))
+			case "temporary clone":
+				require.NoError(t, withBoardStore(app.logger, root, t.TempDir(), check))
+			case "worktree":
+				require.NoError(t, withWorktreeStore(app.logger, root, check))
+			}
+		})
+	}
 }

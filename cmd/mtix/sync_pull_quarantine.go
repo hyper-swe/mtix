@@ -69,6 +69,8 @@ const (
 // check and the quarantine's timestamps), the sync.max_lamport_jump bound
 // and the CLI version recorded with a quarantined event.
 type pullIngest struct {
+	// atHubHead observes the final cursor page for decision catch-up.
+	atHubHead *bool
 	// cloneBootstrap keeps clone-origin retry batches inside the first-fill stream.
 	cloneBootstrap bool
 	// moreCursorPages records hasMore for this cursor-pass page only.

@@ -254,7 +254,7 @@ func initApp(cmd *cobra.Command, logLevel string) error {
 	}
 
 	// Open SQLite store.
-	app.store, err = sqlite.New(dbDir, app.logger)
+	app.store, err = openProjectStore(dbDir, mtixDir, app.logger)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}

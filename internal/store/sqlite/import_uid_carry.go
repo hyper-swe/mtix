@@ -105,6 +105,9 @@ func renameAdoptedCreation(ctx context.Context, tx *sql.Tx, nodeID, oldUID, newU
 		// The reasons that name the creation by its old event id.
 		`UPDATE sync_quarantine SET reason = REPLACE(reason, @old, @new)
 		 WHERE source = 'push' AND INSTR(reason, @old) > 0`,
+		// The creation can also be the all-journal scan witness. Carry that
+		// witness with the rekey in this transaction.
+		`UPDATE decision_index_meta SET watermark_event_id=@new WHERE id=1 AND watermark_event_id=@old`,
 		// The creation itself.
 		`UPDATE sync_events SET event_id = @new WHERE event_id = @old AND op_type = 'create_node'`,
 	}

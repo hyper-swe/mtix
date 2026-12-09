@@ -223,7 +223,7 @@ func (s *Store) renumberAndRequeue(ctx context.Context, tx *sql.Tx, target settl
 	if err := requeueRenumberedEvents(ctx, tx, target.uid, target.id, newID); err != nil {
 		return fmt.Errorf("re-queue renumbered create %s: %w", target.uid, err)
 	}
-	return nil
+	return s.finishDecisionRewrite(ctx, tx)
 }
 
 // settleTarget holds the columns SettleNode needs about the node being settled.

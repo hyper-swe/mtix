@@ -97,3 +97,14 @@ func TestDocsGenerate_SyncSectionPointerOtherwise(t *testing.T) {
 		require.NotContains(t, section, "MTIX_SYNC_HOOK", name)
 	}
 }
+
+func TestDecisionRewindGuidance(t *testing.T) {
+	data := minimalTemplateData()
+	data.SyncHubConfigured = true
+	for name, section := range generatedSyncSections(t, data) {
+		require.Contains(t, section, "surviving journal", name)
+	}
+	skill := renderedSyncSkill(t)
+	require.Contains(t, skill, "board-only export")
+	require.Contains(t, skill, "decision index is rebuilt")
+}

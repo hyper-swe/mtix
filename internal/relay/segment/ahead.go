@@ -79,7 +79,9 @@ func (w *Writer) adoptOrRefuse(cfg WriterConfig, resumeRS uint64) error {
 // recordsFrom returns this peer's whole records from relay sequence rs
 // onward, oldest first, reading back through its segments only as far
 // as needed. Every segment but the newest is read as sealed with a torn
-// tail tolerated, matching how recovery reads its own history.
+// tail tolerated, matching how recovery reads its own history. A newest
+// segment whose header is incomplete holds no record and is skipped
+// (FR-21 §5.5, MTIX-64.13).
 func (w *Writer) recordsFrom(cfg WriterConfig, rs uint64) ([]Record, error) {
 	segs, _, err := ListSegments(w.dir)
 	if err != nil {
@@ -91,6 +93,13 @@ func (w *Writer) recordsFrom(cfg WriterConfig, rs uint64) ([]Record, error) {
 		res, err := ScanFile(segs[i].Path, ScanOptions{
 			Sealed: !last, TolerateTornTail: !last, Key: cfg.Key, ExpectPeerID: cfg.PeerID,
 		})
+		if last && errors.Is(err, ErrIncomplete) && crashedHeader(segs[i].Path) {
+			// A kill during segment creation left a newest file with an
+			// incomplete header (MTIX-64.13). It holds no record and
+			// tailOf replaces it, so the records past the cursor are
+			// the ones before it. Only the newest segment qualifies.
+			continue
+		}
 		if err != nil {
 			return nil, fmt.Errorf("segment %s: %w", segs[i].Name, err)
 		}

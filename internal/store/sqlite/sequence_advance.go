@@ -73,7 +73,10 @@ func advanceSequence(ctx context.Context, tx *sql.Tx, project, parentID string, 
 // pulled or cloned create_node e to the number of its node, in the apply's
 // transaction tx (MTIX-95.38). It runs whether or not the insert wrote the
 // node: the number is taken either way. A number above maxSequence is not
-// counted, and a warning names the node.
+// counted, and a warning names the node. A create that carries no parent but
+// whose id is a child id (a live child of a soft-deleted parent, which
+// backfill emits parentless) counts in the namespace its id names, never in
+// the root counter (MTIX-112.17.16.45).
 func advanceAppliedSequence(ctx context.Context, tx *sql.Tx, e *model.SyncEvent, parentID string) error {
 	seq := deriveSeq(e.NodeID)
 	if seq > maxSequence {
@@ -81,8 +84,38 @@ func advanceAppliedSequence(ctx context.Context, tx *sql.Tx, e *model.SyncEvent,
 			"node_id", e.NodeID, "event_id", e.EventID, "max", maxSequence)
 		return nil
 	}
+	derived := parentID == ""
+	if derived {
+		parentID = model.ParseIDParent(e.NodeID)
+	}
 	if err := advanceSequence(ctx, tx, e.ProjectPrefix, parentID, seq); err != nil {
 		return fmt.Errorf("apply create_node %s: %w", format.EventID(e.EventID), err)
+	}
+	if derived {
+		if err := advanceAncestorSequences(ctx, tx, e.ProjectPrefix, parentID); err != nil {
+			return fmt.Errorf("apply create_node %s: %w", format.EventID(e.EventID), err)
+		}
+	}
+	return nil
+}
+
+// advanceAncestorSequences raises, inside tx, the counter that holds each
+// ancestor of a parentless child id to that ancestor's own number, never to
+// the child's: from the parent id 'TEST-4' it raises the root counter to 4,
+// from 'TEST-4.5.7' it raises the 'TEST-4.5' counter to 7, the 'TEST-4'
+// counter to 5 and the root counter to 4. A parent that is deleted, or that
+// this peer never received, still names its number, so a fresh create here
+// cannot reissue an id that owns the child by prefix (MTIX-112.17.16.45). A
+// number above maxSequence is not counted.
+func advanceAncestorSequences(ctx context.Context, tx *sql.Tx, project, parentID string) error {
+	for id := parentID; id != ""; id = model.ParseIDParent(id) {
+		seq := deriveSeq(id)
+		if seq <= 0 || seq > maxSequence {
+			continue
+		}
+		if err := advanceSequence(ctx, tx, project, model.ParseIDParent(id), seq); err != nil {
+			return fmt.Errorf("advance ancestor %s: %w", id, err)
+		}
 	}
 	return nil
 }

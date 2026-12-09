@@ -16,6 +16,10 @@ later. mtix 0.5.3 and earlier wrote 1.0.0. With the experimental
 `history.export` switch on, the file is **2.1.0** and also carries task
 history (see [Task history in the export](#task-history-in-the-export-experimental)).
 
+Structured decisions travel inside journal comments. The decision index,
+first-seen times, local writer records, baseline and decision acknowledgements
+belong to the checkout's SQLite database. JSON exports omit these tables.
+
 ## Envelope
 
 | Key | Meaning |

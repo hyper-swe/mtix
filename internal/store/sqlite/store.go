@@ -36,6 +36,7 @@ func resolveDBPath(path string) string {
 // Store implements store.Store using SQLite with WAL mode.
 // It uses separate read and write connection pools per NFR-2.1.
 type Store struct {
+	decisions       decisionMaintenance
 	writeDB         *sql.DB
 	rollbackWriter  RollbackWriterFunc // nil in production; a test seam for the post-commit-failure rollback (MTIX-198)
 	readDB          *readPool          // the one choke point for reader-pool reads (MTIX-250)
@@ -106,11 +107,15 @@ type Store struct {
 // connection is opened (opening a torn database can reset the WAL that
 // would otherwise repair it), and quick_check runs before any write.
 func New(dbPath string, logger *slog.Logger) (*Store, error) {
-	return newWithRetry(dbPath, logger, defaultOpenRetry())
+	return NewWithDecisionTransports(dbPath, logger, nil)
 }
 
 // newWithRetry is New with an injected open-retry policy (MTIX-147).
 func newWithRetry(dbPath string, logger *slog.Logger, rt openRetry) (*Store, error) {
+	return openStore(dbPath, logger, rt, nil)
+}
+
+func openStore(dbPath string, logger *slog.Logger, rt openRetry, configured DecisionTransports) (*Store, error) {
 	dbPath = resolveDBPath(dbPath)
 	if err := guardEmptyDatabaseWAL(dbPath); err != nil {
 		return nil, err
@@ -136,17 +141,9 @@ func newWithRetry(dbPath string, logger *slog.Logger, rt openRetry) (*Store, err
 		return openReadOnlyStore(ctx, dbPath, logger, rt, fsType)
 	}
 
-	writeDB, err := openDBWith(ctx, dbPath, true, false, rt)
+	writeDB, err := openCheckedWriter(ctx, dbPath, logger, rt)
 	if err != nil {
-		return nil, explainOpenError(fmt.Errorf("open write db %s: %w", dbPath, err), dbPath)
-	}
-
-	if checkErr := integrityCheckOnOpenWith(ctx, writeDB, dbPath, rt); checkErr != nil {
-		if closeErr := writeDB.Close(); closeErr != nil {
-			logger.Error("failed to close write db after integrity failure",
-				slog.Any("error", closeErr))
-		}
-		return nil, checkErr
+		return nil, err
 	}
 
 	readDB, err := openDBWith(ctx, dbPath, false, false, rt)
@@ -159,6 +156,7 @@ func newWithRetry(dbPath string, logger *slog.Logger, rt openRetry) (*Store, err
 	}
 
 	s := &Store{
+		decisions:    decisionMaintenance{transports: configured},
 		writeDB:      writeDB,
 		readDB:       newReadPool(readDB),
 		logger:       logger,
@@ -179,6 +177,7 @@ func newWithRetry(dbPath string, logger *slog.Logger, rt openRetry) (*Store, err
 		return nil, fmt.Errorf("init store: %w", err)
 	}
 
+	s.decisions.ready = true
 	return s, nil
 }
 
@@ -335,7 +334,7 @@ func (s *Store) init(ctx context.Context) error {
 		}
 	}
 
-	return nil
+	return s.initializeDecisions(ctx)
 }
 
 // readExistingSchemaVersion returns the meta.schema_version recorded in

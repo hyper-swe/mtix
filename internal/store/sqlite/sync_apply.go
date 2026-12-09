@@ -122,7 +122,7 @@ func (a syncApplier) IdempotentApply(ctx context.Context, tx *sql.Tx, event *mod
 		return fmt.Errorf("apply %s: hub mark: %w", format.EventID(event.EventID), markErr)
 	}
 
-	if err := a.dispatchWithLWW(ctx, tx, event); err != nil {
+	if err := a.dispatchAndIndex(ctx, tx, event); err != nil {
 		return err
 	}
 
@@ -134,6 +134,18 @@ func (a syncApplier) IdempotentApply(ctx context.Context, tx *sql.Tx, event *mod
 	}
 	if err := a.recordApplied(ctx, tx, event); err != nil {
 		return fmt.Errorf("apply %s: record applied: %w", format.EventID(event.EventID), err)
+	}
+	return nil
+}
+
+// dispatchAndIndex applies the event and indexes any decision it carries in
+// the same transaction (ADR-008 §3.3).
+func (a syncApplier) dispatchAndIndex(ctx context.Context, tx *sql.Tx, event *model.SyncEvent) error {
+	if err := a.dispatchWithLWW(ctx, tx, event); err != nil {
+		return err
+	}
+	if err := scanDecisions(ctx, tx, a.clock, ""); err != nil {
+		return fmt.Errorf("index applied event: %w", err)
 	}
 	return nil
 }

@@ -22,11 +22,17 @@ func retryCloneQuarantinedEvents(ctx context.Context, st *sqlite.Store, limit in
 
 // finishClonePullCursor retires bootstrap intent with the completed clone's
 // durable cursor. A crash cannot leave a completed clone granting more seeds.
-func finishClonePullCursor(ctx context.Context, st *sqlite.Store, cursor transport.PullCursor) error {
+func finishClonePullCursor(ctx context.Context, st *sqlite.Store, cursor transport.PullCursor, atHead bool) error {
 	return st.WithTx(ctx, func(tx *sql.Tx) error {
 		if err := writePullCursor(ctx, tx, cursor); err != nil {
 			return err
 		}
-		return sqlite.CompleteCloneWakeBootstrap(ctx, tx)
+		if err := sqlite.CompleteCloneWakeBootstrap(ctx, tx); err != nil {
+			return err
+		}
+		if atHead {
+			return st.CompleteDecisionCatchUpTx(ctx, tx)
+		}
+		return nil
 	})
 }

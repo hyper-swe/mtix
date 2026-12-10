@@ -1,6 +1,6 @@
 # mtix
 
-**Task infrastructure for parallel AI coding agents.**
+**A command-line task tracker for parallel AI coding agents.**
 
 An AI coding agent is only as good as the context behind its task. As a plan breaks into smaller pieces, that context scatters. The goal, the constraints, and the reasoning end up spread across issues, chat threads, and memory. Agents drift. They redo finished work. They stall for clarification.
 

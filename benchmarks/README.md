@@ -111,6 +111,29 @@ those paths. The separate quiet check retains the unchanged FR-21 §9
 1 ms/reference/event ceiling, comparing full batch nanoseconds before division.
 The ceiling applies to the reference; candidate regressions use the ratio.
 
+### The framing-mark commit (MTIX-112.17.16.37.2.8)
+
+MTIX-289 made the publisher raise the published mark
+(`Store.MarkRelayFraming`) in its own synchronous=FULL commit before it
+frames or appends a batch, so a hub renumber can never move a task the relay
+may already carry. The reference was frozen before that, so the ratio was
+comparing a two-commit publisher against a one-commit reference: a floor of
+about 1.2-1.4 that is the extra fsync, not a regression.
+
+Folding the mark into the batch's cursor-advance commit (one commit per
+batch) would break the MTIX-289 guarantee. The cursor commit runs after the
+append; the mark must be durable before the first byte reaches the medium, or
+a renumber could commit between the append and the mark and rewrite a number
+the relay already carries. The mark cannot ride the previous batch's commit
+either, because the rows it covers do not exist yet. So the publisher keeps
+the two commits and the reference now makes the same two: it takes the batch
+bound and raises the mark before reading the batch, exactly as
+`Publisher.readAndMark` does. Nothing else in the reference changed, and the
+1.5 ratio limit and the seven-pair count are unchanged.
+`TestRelayPublishReference_MakesTheSameCommitsAsThePublisher` counts the
+commits of both sides (commit frames in the SQLite write-ahead log) and fails
+if they differ.
+
 CI's existing Linux build job runs this blocking command after Go setup:
 
 ```bash

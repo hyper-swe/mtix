@@ -18,7 +18,7 @@ pull reaches the hub head. A relay-only checkout waits for an empty drain.
 
 After discard, replace-import drops or inbox recovery, the decision index is rebuilt
 from the surviving journal in the same transaction. Restoring a database snapshot
-checks the index on writable open. If an older client rewrites the journal while
+checks the index on the first write after open. If an older client rewrites the journal while
 a store is open, its next write checks the index. A board-only export carries no decision journal.
 A private export or salvage file can restore the addressed decision comments it contains.
 Reindexing sends no messages and preserves local acknowledgements.

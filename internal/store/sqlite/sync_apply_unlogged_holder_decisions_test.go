@@ -39,6 +39,37 @@ func TestApply_MoveAsideReaddressesLegacyDelete_RebuildsDecisionIndexInSameTx(t 
 		"the index must be rebuilt in the transaction that re-addressed the delete")
 }
 
+// TestApply_MoveAsideDecisionRebuildFails_ErrorsAndRollsBack pins the error
+// branch of the rebuild inside the move-aside: a failed rebuild must fail the
+// apply with the move's own context and roll back the re-addressed delete, never
+// be dropped (MTIX-219.6 round 2, F1).
+func TestApply_MoveAsideDecisionRebuildFails_ErrorsAndRollsBack(t *testing.T) {
+	fx, _ := unloggedFamily(t)
+	_, err := fx.raw.Exec(`UPDATE sync_events SET op_type = 'delete', payload = '{}', uid = ''
+		WHERE node_id = 'MTIX-1' AND op_type = 'update_field'`)
+	require.NoError(t, err)
+	require.NoError(t, applyEventsInTx(fx.s, nil))
+	mustCreateNode(t, fx.s, "MTIX-3", "")
+	require.Zero(t, projectorVersionGap(t, fx))
+
+	// Every rebuild rewrites the meta row; nothing else in this apply inserts it.
+	_, err = fx.raw.Exec(`CREATE TRIGGER fail_decision_rebuild BEFORE INSERT ON decision_index_meta
+		BEGIN SELECT RAISE(ABORT, 'injected rebuild failure'); END`)
+	require.NoError(t, err)
+
+	create := foreignCreate(t, "MTIX-1", hubUID, "hub's task")
+	err = applyEventsInTx(fx.s, []*model.SyncEvent{create})
+	require.Error(t, err)
+	require.ErrorContains(t, err, "settle decision index after move")
+	require.ErrorContains(t, err, "injected rebuild failure")
+
+	var moved int
+	require.NoError(t, fx.raw.QueryRow(`SELECT count(*) FROM sync_events
+		WHERE op_type = 'delete' AND node_id <> 'MTIX-1'`).Scan(&moved))
+	require.Zero(t, moved, "the failed move must roll back the re-addressed delete")
+	require.Zero(t, projectorVersionGap(t, fx), "the rollback leaves the settled index as it was")
+}
+
 // projectorVersionGap is 1 when the decision index is flagged for rebuild.
 func projectorVersionGap(t *testing.T, fx *sqlSetup) int {
 	t.Helper()

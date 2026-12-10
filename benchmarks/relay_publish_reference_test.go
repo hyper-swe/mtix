@@ -125,6 +125,8 @@ func runRelayPublishPair(reference, candidate func() relayPublishMeasurement, re
 // private publish path. Store/JSON/segment primitives remain shared, so a
 // common-path slowdown can cancel in the ratio; the quiet reference ceiling
 // separately guards the total cost. Do not recapture this from a mutant.
+// It adds only the MTIX-289 framing-mark commit (MTIX-112.17.16.37.2.8; see
+// benchmarks/README.md), so it makes the same two commits as the publisher.
 func publishRelayReference(ctx context.Context, r *relayRig) (appended int, err error) {
 	pos, err := r.store.RelayPushCursor(ctx)
 	if err != nil {
@@ -135,6 +137,16 @@ func publishRelayReference(ctx context.Context, r *relayRig) (appended int, err 
 	}
 	if err := verifyFreshRelayReference(ctx, r); err != nil {
 		return 0, err
+	}
+	// MTIX-289 (MTIX-112.17.16.37.2.8): the publisher raises the published
+	// mark in its own commit before it frames anything, so the reference makes
+	// that commit too and the ratio compares like with like.
+	upTo, err := r.store.RelayBatchBound(ctx, pos.Seq, 200)
+	if err != nil {
+		return 0, fmt.Errorf("reference bound: %w", err)
+	}
+	if err := r.store.MarkRelayFraming(ctx, upTo); err != nil {
+		return 0, fmt.Errorf("reference mark: %w", err)
 	}
 	rows, err := r.store.ReadRelayJournalSince(ctx, pos.Seq, 200)
 	if err != nil {

@@ -248,6 +248,7 @@ func TestAutoExport_DoubtfulPublication_FallsBackToFullPass(t *testing.T) {
 // content (MTIX-130.20.2, the data-loss guard).
 func TestAutoExport_WriteBetweenTokenReadAndExport_ForcesNextPass(t *testing.T) {
 	f := newMarshalFixture(t)
+	f.svc.buildUnderExportLock = true // the unlocked build redoes it in the same pass (MTIX-130.20.5)
 	ctx := context.Background()
 	require.NoError(t, f.svc.AutoExport(ctx, f.dir))
 	c := countPassWork(f)

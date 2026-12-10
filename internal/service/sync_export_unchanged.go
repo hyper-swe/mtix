@@ -6,7 +6,6 @@ package service
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -54,17 +53,15 @@ func matchingPublishedExportWith(read func(string) ([]byte, error), path string,
 }
 
 // recordUnchangedExport retains raw file-hash semantics and repairs metadata
-// before exportBoardPass retires its pending cutoff (FR-15.3d, MTIX-150).
-func (s *SyncService) recordUnchangedExport(ctx context.Context, dir string, raw []byte, current *sqlite.ExportData, stamp publicationStamp) error {
-	fileHash := fmt.Sprintf("%x", sha256.Sum256(raw))
-	dbHash, err := s.publishExportHashes(ctx, dir, fileHash, current)
-	if err != nil {
+// before exportBoardPass retires its pending cutoff (FR-15.3d, MTIX-150). The
+// hashes were computed by prepareExport, outside the lock (MTIX-130.20.5).
+func (s *SyncService) recordUnchangedExport(ctx context.Context, dir string, prep *preparedExport) error {
+	if err := s.writeExportHashes(ctx, dir, prep.fileHash, prep.dbHash); err != nil {
 		return err
 	}
 	if err := syncExportPublicationWithSync(dir, s.syncDirectory); err != nil {
 		return err
 	}
-	stamp.fileHash, stamp.dbHash = fileHash, dbHash
-	s.recordPublication(ctx, stamp)
+	s.recordPublication(ctx, publicationStamp{token: prep.token, fileHash: prep.fileHash, dbHash: prep.dbHash, info: prep.statBefore})
 	return nil
 }

@@ -49,7 +49,7 @@ func runHostileFileWriters(t *testing.T, names bool) {
 		{"rolling-backup", `^(board\.db(?:-wal|-shm)?|mtix-20261028-120000\.db)$`, writeHostileRollingBackup},
 		{"backup-user-path", `^(board\.db(?:-wal|-shm)?|chosen\.db)$`, writeHostileBackup},
 		{"relay-bootstrap", `^(board\.db(?:-wal|-shm)?|data|relay|bootstrap|snap-20261028120000-0123456789abcdef\.mrsnap)$`, writeHostileBootstrap},
-		{"export", `^(board\.db(?:-wal|-shm)?|data|tasks\.json|sync\.sha256|sync-db\.sha256|sync-base\.json|exchange-record\.json|sync\.lock|sync-export\.lock)$`, writeHostileExport},
+		{"export", `^(board\.db(?:-wal|-shm)?|data|tasks\.json|sync\.sha256|sync-db\.sha256|sync-base\.json|exchange-record\.json|sync\.lock|sync-export\.lock|export-pass\.lock)$`, writeHostileExport},
 	}
 	fixtures := append(testutil.HostileIDs(), testutil.HostileText()...)
 	for _, w := range writers {

@@ -1,0 +1,351 @@
+// Copyright 2025-2026 HyperSWE
+// SPDX-License-Identifier: Apache-2.0
+
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/hyper-swe/mtix/internal/model"
+)
+
+// ErrDecisionAmbiguous reports a decision reference that matches several requests.
+var ErrDecisionAmbiguous = fmt.Errorf("decision reference is ambiguous: %w", model.ErrInvalidInput)
+
+// DecisionJournalEvent is one stored decision comment. Author is the sync
+// envelope author, the only identity for decisions (ADR-008 ruling 2026-11-21).
+type DecisionJournalEvent struct {
+	EventID, Author, To string
+	Decision            json.RawMessage
+}
+
+// DecisionDeleteFact is the stored fact of one journal delete (ADR-008 section 3.5).
+type DecisionDeleteFact struct {
+	UID, NodeID string
+	Path        *string
+	Cascade     bool
+}
+
+// DecisionAckRow is one local acknowledgement.
+type DecisionAckRow struct {
+	By, Kind string
+	At       time.Time
+}
+
+// DecisionJournal is everything the service folds for one request: the
+// request first, then every event naming it, plus local presentation facts.
+type DecisionJournal struct {
+	ID            string
+	Events        []DecisionJournalEvent
+	Deletes       []DecisionDeleteFact
+	Acks          []DecisionAckRow
+	LocalWrites   map[string]string
+	FirstSeen     map[string]time.Time
+	DeleteSeen    *time.Time
+	BaselineAt    *time.Time
+	Rebuilding    bool
+	TicketMissing bool
+}
+
+// DecisionKeyRow is a stored event found by (author, request_key).
+// DecisionID is the request the event belongs to (its own id for a request).
+type DecisionKeyRow struct{ EventID, Kind, PayloadSHA256, DecisionID string }
+
+func parseDecisionTime(s string) (time.Time, error) {
+	t, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("parse decision time %q: %w", s, err)
+	}
+	return t.UTC(), nil
+}
+
+// ResolveDecisionRef maps a full id, a short id (d-xxxxxxxx) or an id prefix
+// of at least 8 characters to one request id.
+func (s *Store) ResolveDecisionRef(ctx context.Context, ref string) (string, error) {
+	// substr avoids LIKE wildcards in a user-supplied prefix.
+	rows, err := s.readDB.QueryContext(ctx, `SELECT decision_id FROM decision_index
+		WHERE decision_id = ?1 OR short_id = ?1 OR (length(?1) >= 8 AND substr(decision_id, 1, length(?1)) = ?1)
+		LIMIT 2`, ref)
+	if err != nil {
+		return "", s.decisionReadErr("resolve decision", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return "", fmt.Errorf("scan decision id: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return "", fmt.Errorf("resolve decision: %w", err)
+	}
+	switch len(ids) {
+	case 0:
+		return "", fmt.Errorf("decision %q: %w", ref, model.ErrNotFound)
+	case 1:
+		return ids[0], nil
+	}
+	return "", ErrDecisionAmbiguous
+}
+
+// decisionReadErr hides the missing-table case of a store that has no decisions yet.
+func (s *Store) decisionReadErr(what string, err error) error {
+	if s.decisionSchemaMissing(context.Background()) {
+		return fmt.Errorf("%s: %w", what, model.ErrNotFound)
+	}
+	return fmt.Errorf("%s: %w", what, err)
+}
+
+// decisionEventsSQL selects the request, every event that targets it and every
+// request whose supersedes names it, request first, then journal order.
+const decisionEventsSQL = `SELECT e.event_id, e.author_id, e.payload FROM sync_events e
+	WHERE e.event_id = ?1
+	   OR e.event_id IN (SELECT event_id FROM decision_events WHERE decision_id = ?1)
+	   OR e.event_id IN (SELECT de.event_id FROM decision_events de JOIN sync_events x ON x.event_id = de.event_id
+	        WHERE de.kind = 'request' AND json_valid(x.payload)
+	          AND EXISTS (SELECT 1 FROM json_each(x.payload, '$.decision.supersedes') j WHERE j.value = ?1))
+	ORDER BY (e.event_id = ?1) DESC, e.rowid`
+
+// LoadDecisionJournal reads the journal facts of one request.
+func (s *Store) LoadDecisionJournal(ctx context.Context, id string) (DecisionJournal, error) {
+	j := DecisionJournal{ID: id, Rebuilding: s.decisions.rebuilding.Load(), LocalWrites: map[string]string{}, FirstSeen: map[string]time.Time{}}
+	if err := s.readDecisionEvents(ctx, &j); err != nil {
+		return j, err
+	}
+	if len(j.Events) == 0 || j.Events[0].EventID != id {
+		return j, fmt.Errorf("decision %q: %w", id, model.ErrNotFound)
+	}
+	if err := s.readDecisionDeletes(ctx, &j); err != nil {
+		return j, err
+	}
+	if err := s.readDecisionLocal(ctx, &j); err != nil {
+		return j, err
+	}
+	return j, nil
+}
+
+func (s *Store) readDecisionEvents(ctx context.Context, j *DecisionJournal) error {
+	rows, err := s.readDB.QueryContext(ctx, decisionEventsSQL, j.ID)
+	if err != nil {
+		return s.decisionReadErr("read decision events", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var e DecisionJournalEvent
+		var payload string
+		if err := rows.Scan(&e.EventID, &e.Author, &payload); err != nil {
+			return fmt.Errorf("scan decision event: %w", err)
+		}
+		var body struct {
+			To       string          `json:"to"`
+			Decision json.RawMessage `json:"decision"`
+		}
+		if json.Unmarshal([]byte(payload), &body) != nil || len(body.Decision) == 0 {
+			continue // not a decision comment; the fold never sees it
+		}
+		e.To, e.Decision = body.To, body.Decision
+		j.Events = append(j.Events, e)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read decision events: %w", err)
+	}
+	return nil
+}
+
+// decisionChainIDs is the condition on decision_ticket_refs.decision_id for the
+// request (?1) and every request whose supersedes names it, so a superseder
+// invalidated by a deleted ticket reaches the fold (ADR-008 section 3.4 rules 1
+// and 4).
+const decisionChainIDs = `(decision_id = ?1 OR decision_id IN
+	(SELECT de.decision_id FROM decision_events de JOIN sync_events x ON x.event_id = de.event_id
+	  WHERE de.kind = 'request' AND json_valid(x.payload)
+	    AND EXISTS (SELECT 1 FROM json_each(x.payload, '$.decision.supersedes') j WHERE j.value = ?1)))`
+
+// readDecisionDeletes loads the journal deletes that can affect the request's
+// ticket chain (matched through decision_ticket_refs, by uid or by path), of
+// the request and of every request whose supersedes names it. The path is the
+// payload path when present and the envelope node id otherwise, as
+// heldTicketDeletes reads it (ADR-008 section 3.5), so a delete whose node id a
+// rename rewrote still matches.
+func (s *Store) readDecisionDeletes(ctx context.Context, j *DecisionJournal) error {
+	rows, err := s.readDB.QueryContext(ctx, `SELECT e.event_id, COALESCE(e.uid,''), e.node_id, e.payload FROM sync_events e
+		WHERE e.op_type = 'delete'
+		  AND (e.uid IN (SELECT ref_uid FROM decision_ticket_refs WHERE ref_uid <> '' AND `+decisionChainIDs+`)
+		       OR COALESCE(CASE WHEN json_valid(e.payload) THEN json_extract(e.payload,'$.path') END, e.node_id)
+		          IN (SELECT ref_path FROM decision_ticket_refs WHERE `+decisionChainIDs+`))`, j.ID)
+	if err != nil {
+		return fmt.Errorf("read decision deletes: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []string
+	for rows.Next() {
+		var id, payload string
+		var d DecisionDeleteFact
+		if err := rows.Scan(&id, &d.UID, &d.NodeID, &payload); err != nil {
+			return fmt.Errorf("scan decision delete: %w", err)
+		}
+		var p struct {
+			Path    *string `json:"path"`
+			Cascade bool    `json:"cascade"`
+		}
+		if json.Unmarshal([]byte(payload), &p) == nil {
+			d.Path, d.Cascade = p.Path, p.Cascade
+		}
+		j.Deletes = append(j.Deletes, d)
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read decision deletes: %w", err)
+	}
+	for _, id := range ids {
+		if t, ok, err := s.decisionSeen(ctx, id); err != nil {
+			return err
+		} else if ok && (j.DeleteSeen == nil || t.Before(*j.DeleteSeen)) {
+			j.DeleteSeen = &t
+		}
+	}
+	return nil
+}
+
+func (s *Store) decisionSeen(ctx context.Context, id string) (time.Time, bool, error) {
+	var at string
+	err := s.readDB.QueryRowContext(ctx, `SELECT seen_at FROM decision_first_seen WHERE event_id = ?`, id).Scan(&at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, false, nil
+	}
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("read first seen: %w", err)
+	}
+	t, err := parseDecisionTime(at)
+	return t, err == nil, err
+}
+
+// readDecisionLocal loads the local facts: who wrote what here, first-seen
+// times, the baseline, the acknowledgements and whether the ticket row is gone.
+func (s *Store) readDecisionLocal(ctx context.Context, j *DecisionJournal) error {
+	for _, e := range j.Events {
+		var as string
+		err := s.readDB.QueryRowContext(ctx, `SELECT written_as FROM decision_local_writes WHERE event_id = ?`, e.EventID).Scan(&as)
+		if err == nil {
+			j.LocalWrites[e.EventID] = as
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("read local write: %w", err)
+		}
+		t, ok, err := s.decisionSeen(ctx, e.EventID)
+		if err != nil {
+			return err
+		}
+		if ok {
+			j.FirstSeen[e.EventID] = t
+		}
+	}
+	var base sql.NullString
+	if err := s.readDB.QueryRowContext(ctx, `SELECT baseline_at FROM decision_local_meta WHERE id = 1`).Scan(&base); err != nil {
+		return fmt.Errorf("read decision baseline: %w", err)
+	}
+	if base.Valid {
+		t, err := parseDecisionTime(base.String)
+		if err != nil {
+			return err
+		}
+		j.BaselineAt = &t
+	}
+	return s.readDecisionAcks(ctx, j)
+}
+
+func (s *Store) readDecisionAcks(ctx context.Context, j *DecisionJournal) error {
+	rows, err := s.readDB.QueryContext(ctx, `SELECT by_author, kind, acked_at FROM decision_acks WHERE decision_id = ?`, j.ID)
+	if err != nil {
+		return fmt.Errorf("read decision acks: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var a DecisionAckRow
+		var at string
+		if err = rows.Scan(&a.By, &a.Kind, &at); err != nil {
+			return fmt.Errorf("scan decision ack: %w", err)
+		}
+		if a.At, err = parseDecisionTime(at); err != nil {
+			return err
+		}
+		j.Acks = append(j.Acks, a)
+	}
+	if err = rows.Err(); err != nil {
+		return fmt.Errorf("read decision acks: %w", err)
+	}
+	// The ticket is missing when the request's current display id has no live row.
+	var one int
+	err = s.readDB.QueryRowContext(ctx, `SELECT 1 FROM sync_events e JOIN nodes n ON n.id = e.node_id AND n.deleted_at IS NULL
+		WHERE e.event_id = ?`, j.ID).Scan(&one)
+	j.TicketMissing = errors.Is(err, sql.ErrNoRows)
+	if err != nil && !j.TicketMissing {
+		return fmt.Errorf("read decision ticket: %w", err)
+	}
+	return nil
+}
+
+// FindDecisionEventsByKey returns every stored event by (author, request_key).
+func (s *Store) FindDecisionEventsByKey(ctx context.Context, author, key string) ([]DecisionKeyRow, error) {
+	rows, err := s.readDB.QueryContext(ctx, `SELECT event_id, COALESCE(kind,''), COALESCE(payload_sha256,''), COALESCE(decision_id,'')
+		FROM decision_events WHERE author = ? AND request_key = ? ORDER BY journal_rowid`, author, key)
+	if err != nil {
+		return nil, s.decisionReadErr("find decision by key", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []DecisionKeyRow
+	for rows.Next() {
+		var r DecisionKeyRow
+		if err := rows.Scan(&r.EventID, &r.Kind, &r.PayloadSHA256, &r.DecisionID); err != nil {
+			return nil, fmt.Errorf("scan decision key: %w", err)
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) queryIDs(ctx context.Context, what, query string, args ...any) ([]string, error) {
+	rows, err := s.readDB.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, s.decisionReadErr(what, err)
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan %s: %w", what, err)
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// DecisionIDsByKey lists the requests of (asker, key).
+func (s *Store) DecisionIDsByKey(ctx context.Context, asker, key string) ([]string, error) {
+	return s.queryIDs(ctx, "decisions by key", `SELECT decision_id FROM decision_index WHERE asker = ? AND key = ?`, asker, key)
+}
+
+// ListDecisionRequestIDs lists request ids; an empty filter value matches all.
+func (s *Store) ListDecisionRequestIDs(ctx context.Context, addressee, asker, category string) ([]string, error) {
+	return s.queryIDs(ctx, "list decisions", `SELECT decision_id FROM decision_index
+		WHERE (?1 = '' OR addressee = ?1) AND (?2 = '' OR asker = ?2) AND (?3 = '' OR category = ?3)`, addressee, asker, category)
+}
+
+// CountDecisionRequestsSince counts the asker's requests raised at or after
+// since. A request with an unknown raised_at never counts.
+func (s *Store) CountDecisionRequestsSince(ctx context.Context, asker string, since time.Time) (int, error) {
+	var n int
+	err := s.readDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM decision_index WHERE asker = ? AND raised_at IS NOT NULL AND raised_at >= ?`,
+		asker, decisionTime(since)).Scan(&n)
+	if err != nil {
+		return 0, s.decisionReadErr("count raised decisions", err)
+	}
+	return n, nil
+}

@@ -1,0 +1,167 @@
+// Copyright 2025-2026 HyperSWE
+// SPDX-License-Identifier: Apache-2.0
+
+package service
+
+import (
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/hyper-swe/mtix/internal/model"
+)
+
+// DecisionRecord is every journal event of one request: the request first,
+// then every event whose target is the request (ADR-008 section 3.3).
+type DecisionRecord struct {
+	ID      string
+	Events  []DecisionFoldEvent
+	Deletes []DecisionDelete
+	Acks    []DecisionAck
+	// Local presentation facts (never part of the fold, ADR-008 section 3.3).
+	LocalWrites   map[string]string    // event id -> written_as (decision_local_writes)
+	FirstSeen     map[string]time.Time // event id -> decision_first_seen.seen_at
+	DeleteSeen    *time.Time           // first_seen of the matching delete event, if any
+	BaselineAt    *time.Time           // decision_local_meta.baseline_at; nil = unset
+	Rebuilding    bool                 // the index is serving a snapshot during a rebuild
+	TicketMissing bool                 // the ticket row is absent locally
+}
+
+// DecisionAck is one local acknowledgement (decision_acks).
+type DecisionAck struct {
+	By, Kind string
+	At       time.Time
+}
+
+// DecisionKeyHit is a stored event found by (author, request_key). DecisionID
+// is the request the event belongs to (its own id for a request).
+type DecisionKeyHit struct{ EventID, Kind, PayloadSHA256, DecisionID string }
+
+// DecisionBuild is what the store hands to a write's Build callback inside the
+// write transaction: the A12 ticket snapshot (raise only), the journal deletes
+// that name the ticket or one of its ancestors (raise only, ADR-008 section
+// 3.5) and the new event id.
+type DecisionBuild struct {
+	Ticket  model.DecisionTicket
+	Deletes []DecisionDelete
+	EventID string
+}
+
+// DecisionBuilt is the callback result. A non-empty Existing means the write
+// is an identity-of-content no-op and nothing is stored.
+type DecisionBuilt struct {
+	Payload  []byte
+	Body     string
+	Existing string
+}
+
+// DecisionWrite asks the store to insert one addressed comment, its
+// decision_local_writes row and the optional inbox ack in one transaction.
+type DecisionWrite struct {
+	TicketID   string // raise: the related ticket's display id
+	Target     string // other kinds: the request event id
+	Author, To string
+	Hop        int64
+	At         time.Time
+	AckAgent   string // acknowledge AckEvent in this agent's inbox, same tx
+	AckEvent   string
+	Build      func(DecisionBuild) (DecisionBuilt, error)
+}
+
+// DecisionWriteResult names the stored (or already existing) event.
+type DecisionWriteResult struct {
+	EventID  string
+	Existing bool
+}
+
+// DecisionFilter selects requests for list. Zero values match everything.
+type DecisionFilter struct {
+	Addressee, Asker, Category, State string
+	Since                             time.Time // zero = no filter; unknown raised_at is excluded when set
+	Limit                             int       // 0 = 50, capped at 200
+	Cursor                            string    // opaque, bound to the normalised filter and viewer
+}
+
+// DecisionStore is the data port (CLAUDE.md layering: all rules live in the
+// service). Lookups return ErrDecisionNotFound or ErrDecisionAmbiguous.
+type DecisionStore interface {
+	ResolveDecision(ctx context.Context, ref string) (string, error)
+	LoadDecision(ctx context.Context, id string) (DecisionRecord, error)
+	FindDecisionByKey(ctx context.Context, author, requestKey string) ([]DecisionKeyHit, error)
+	DecisionsByKey(ctx context.Context, asker, key string) ([]string, error)
+	ListDecisionIDs(ctx context.Context, f DecisionFilter) ([]string, error)
+	WriteDecision(ctx context.Context, w DecisionWrite) (DecisionWriteResult, error)
+	RecordDecisionAck(ctx context.Context, id, by, kind string, at time.Time) error
+	// CountDecisionsRaised counts requests written by asker since the time.
+	CountDecisionsRaised(ctx context.Context, asker string, since time.Time) (int, error)
+}
+
+// DecisionConfig injects the clock, the hop rule and the link policy.
+type DecisionConfig struct {
+	Now                 func() time.Time
+	Hop                 func(to string) int64      // trigger hop + 1; nil = the process-carried rule (MTIX_WAKE_HOP + 1, FR-20.3)
+	Logger              *slog.Logger               // nil = slog.Default()
+	RequireLink         func(category string) bool // decisions.require_link.<category>
+	MaxRefusals         func() int                 // decisions.max_refusals; nil or <= 0 = unset, needs_user never set
+	AwaitingOutcomeDays func() int                 // decisions.awaiting_outcome_days; nil or <= 0 = 3
+	RaisePerHour        func() int                 // decisions.raise_per_hour; nil or <= 0 = unset, no limit
+}
+
+// DecisionService holds every decision business rule (ADR-008 sections 4, 5).
+type DecisionService struct {
+	store DecisionStore
+	cfg   DecisionConfig
+}
+
+// NewDecisionService builds the service. The clock is required.
+func NewDecisionService(st DecisionStore, cfg DecisionConfig) (*DecisionService, error) {
+	if st == nil || cfg.Now == nil {
+		return nil, fmt.Errorf("decision service needs a store and a clock: %w", model.ErrInvalidInput)
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
+	}
+	return &DecisionService{store: st, cfg: cfg}, nil
+}
+
+// DecisionShortID is the d-xxxxxxxx form of a request event id. It matches the
+// store projector (sha256 of the id, first 4 bytes).
+func DecisionShortID(id string) string {
+	d := sha256.Sum256([]byte(id))
+	return fmt.Sprintf("d-%x", d[:4])
+}
+
+func (s *DecisionService) hop(to string) int64 {
+	if s.cfg.Hop == nil {
+		return addressedCommentHop(to, s.cfg.Logger)
+	}
+	return s.cfg.Hop(to)
+}
+
+// DecisionView is the show/list shape: fold result plus presentation flags.
+type DecisionView struct {
+	ID, ShortID, Asker, To string
+	Request                *model.DecisionRequest
+	Card                   DecisionFoldCard
+	Events                 []DecisionFoldEvent
+	Answers                []DecisionAnswerView
+	RaisedAt               *time.Time     // from the request's UUIDv7; nil = unknown
+	Flags                  *DecisionFlags // nil when no viewer was given
+}
+
+// DecisionPage is one page of List, newest first (raised_at desc, unknown
+// last, then event id asc). Next is empty on the last page.
+type DecisionPage struct {
+	Views []DecisionView
+	Next  string
+}
+
+// DecisionResult reports one mutation.
+type DecisionResult struct {
+	EventID    string
+	DecisionID string
+	State      DecisionState
+	Idempotent bool
+}

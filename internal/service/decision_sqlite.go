@@ -1,0 +1,110 @@
+// Copyright 2025-2026 HyperSWE
+// SPDX-License-Identifier: Apache-2.0
+
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/hyper-swe/mtix/internal/model"
+	"github.com/hyper-swe/mtix/internal/store/sqlite"
+)
+
+// SQLiteDecisionStore implements DecisionStore over the sqlite journal. It
+// only maps data between the store and the service types; every rule lives in
+// DecisionService (CLAUDE.md layering).
+type SQLiteDecisionStore struct{ st *sqlite.Store }
+
+// NewSQLiteDecisionStore wraps an open store.
+func NewSQLiteDecisionStore(st *sqlite.Store) *SQLiteDecisionStore {
+	return &SQLiteDecisionStore{st: st}
+}
+
+var _ DecisionStore = (*SQLiteDecisionStore)(nil)
+
+func mapSQLiteDecisionErr(err error) error {
+	switch {
+	case errors.Is(err, sqlite.ErrDecisionAmbiguous):
+		return ErrDecisionAmbiguous
+	case errors.Is(err, model.ErrNotFound):
+		return fmt.Errorf("%w: %w", ErrDecisionNotFound, err)
+	}
+	return err
+}
+
+// ResolveDecision implements DecisionStore.
+func (a *SQLiteDecisionStore) ResolveDecision(ctx context.Context, ref string) (string, error) {
+	id, err := a.st.ResolveDecisionRef(ctx, ref)
+	return id, mapSQLiteDecisionErr(err)
+}
+
+// LoadDecision implements DecisionStore.
+func (a *SQLiteDecisionStore) LoadDecision(ctx context.Context, id string) (DecisionRecord, error) {
+	j, err := a.st.LoadDecisionJournal(ctx, id)
+	if err != nil {
+		return DecisionRecord{}, mapSQLiteDecisionErr(err)
+	}
+	rec := DecisionRecord{ID: id, LocalWrites: j.LocalWrites, FirstSeen: j.FirstSeen, DeleteSeen: j.DeleteSeen,
+		BaselineAt: j.BaselineAt, Rebuilding: j.Rebuilding, TicketMissing: j.TicketMissing}
+	for _, e := range j.Events {
+		d, derr := model.DecodeDecision(e.Decision, e.Author, false)
+		rec.Events = append(rec.Events, NewDecisionFoldEvent(model.SyncEvent{EventID: e.EventID, AuthorID: e.Author}, e.To, d, derr))
+	}
+	for _, d := range j.Deletes {
+		rec.Deletes = append(rec.Deletes, DecisionDelete{UID: d.UID, NodeID: d.NodeID, Path: d.Path, Cascade: d.Cascade})
+	}
+	for _, k := range j.Acks {
+		rec.Acks = append(rec.Acks, DecisionAck{By: k.By, Kind: k.Kind, At: k.At})
+	}
+	return rec, nil
+}
+
+// FindDecisionByKey implements DecisionStore.
+func (a *SQLiteDecisionStore) FindDecisionByKey(ctx context.Context, author, key string) ([]DecisionKeyHit, error) {
+	rows, err := a.st.FindDecisionEventsByKey(ctx, author, key)
+	hits := make([]DecisionKeyHit, 0, len(rows))
+	for _, r := range rows {
+		hits = append(hits, DecisionKeyHit{EventID: r.EventID, Kind: r.Kind, PayloadSHA256: r.PayloadSHA256, DecisionID: r.DecisionID})
+	}
+	return hits, err
+}
+
+// DecisionsByKey implements DecisionStore.
+func (a *SQLiteDecisionStore) DecisionsByKey(ctx context.Context, asker, key string) ([]string, error) {
+	return a.st.DecisionIDsByKey(ctx, asker, key)
+}
+
+// ListDecisionIDs implements DecisionStore.
+func (a *SQLiteDecisionStore) ListDecisionIDs(ctx context.Context, f DecisionFilter) ([]string, error) {
+	return a.st.ListDecisionRequestIDs(ctx, f.Addressee, f.Asker, f.Category)
+}
+
+// CountDecisionsRaised implements DecisionStore.
+func (a *SQLiteDecisionStore) CountDecisionsRaised(ctx context.Context, asker string, since time.Time) (int, error) {
+	return a.st.CountDecisionRequestsSince(ctx, asker, since)
+}
+
+// RecordDecisionAck implements DecisionStore.
+func (a *SQLiteDecisionStore) RecordDecisionAck(ctx context.Context, id, by, kind string, at time.Time) error {
+	return a.st.RecordDecisionAck(ctx, id, by, kind, at)
+}
+
+// WriteDecision implements DecisionStore.
+func (a *SQLiteDecisionStore) WriteDecision(ctx context.Context, w DecisionWrite) (DecisionWriteResult, error) {
+	res, err := a.st.WriteDecisionComment(ctx, sqlite.DecisionCommentWrite{
+		TicketID: w.TicketID, Target: w.Target, Author: w.Author, To: w.To, Hop: w.Hop,
+		AckAgent: w.AckAgent, AckEvent: w.AckEvent,
+		Build: func(b sqlite.DecisionCommentBuild) (sqlite.DecisionCommentBuilt, error) {
+			deletes := make([]DecisionDelete, 0, len(b.Deletes))
+			for _, d := range b.Deletes {
+				deletes = append(deletes, DecisionDelete{UID: d.UID, NodeID: d.NodeID, Path: d.Path, Cascade: d.Cascade})
+			}
+			built, err := w.Build(DecisionBuild{Ticket: b.Ticket, Deletes: deletes, EventID: b.EventID})
+			return sqlite.DecisionCommentBuilt{Payload: built.Payload, Body: built.Body, Existing: built.Existing}, err
+		},
+	})
+	return DecisionWriteResult{EventID: res.EventID, Existing: res.Existing}, mapSQLiteDecisionErr(err)
+}

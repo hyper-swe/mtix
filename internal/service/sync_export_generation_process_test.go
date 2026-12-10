@@ -75,6 +75,8 @@ func generationProcessRecovery(t *testing.T, killed bool) {
 func generationProcessHelper(t *testing.T, store *sqlite.Store, dir, mode string) {
 	t.Helper()
 	svc := NewSyncService(store, slog.Default(), pendingProcessClock)
+	// These children pin the request cutoff when a writer lands during the build, which the unlocked build detects and redoes (MTIX-130.20.5).
+	svc.buildUnderExportLock = mode == "snapshot-holder" || mode == "clean-force-holder" || mode == "explicit-postrun-late"
 	switch mode {
 	case "tick-debounce", "tick-force", "tick-force-crash", "explicit-tick", "explicit-postrun-late", "tick-debounce-crash":
 		serialExportChild(t, svc, store, dir, mode)

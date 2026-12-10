@@ -57,6 +57,7 @@ func TestExportSnapshot_ProcessPublicationBaselineMatchesMirror(t *testing.T) {
 	writer = startPendingProcess(t, "snapshotwriter", dir)
 	writer.awaitLine(t, "ready")
 	svc := NewSyncService(store, slog.Default(), pendingProcessClock)
+	svc.buildUnderExportLock = true // a writer landing during the build is redone by the unlocked build (MTIX-130.20.5)
 	armed = true
 	require.NoError(t, svc.ForceExport(context.Background(), dir), "native publication must complete before hash comparison")
 	require.Equal(t, 1, callbacks)

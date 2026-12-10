@@ -381,6 +381,8 @@ tradeoff discussion.
 
 ## Disaster recovery
 
+After a journal rewind, each checkout rebuilds the decision index from surviving events. To recover addressed decisions, use a database snapshot or an export containing the inbox journal. A board-only export carries no decision events.
+
 ### Local SQLite corrupted on one machine
 
 ```bash

@@ -115,6 +115,12 @@ func (cs *ConfigService) Set(key, value string) (string, error) {
 			return "", err
 		}
 	}
+	if isDecisionsRequireLinkKey(key) {
+		if err := validateDecisionsRequireLink(key, value); err != nil {
+			return "", err
+		}
+	}
+	value = canonicalDecisionsValue(key, value)
 	if err := validateMaxLamportJump(key, value); err != nil {
 		return "", err
 	}
@@ -156,7 +162,11 @@ func (cs *ConfigService) Delete(key string) error {
 		)
 	}
 
-	cs.values[key] = configDefaults[key]
+	if isDecisionsRequireLinkKey(key) {
+		delete(cs.values, key) // a per-category key has no default entry to restore
+	} else {
+		cs.values[key] = configDefaults[key]
+	}
 
 	if err := cs.saveToFile(); err != nil {
 		return fmt.Errorf("save config: %w", err)
@@ -339,7 +349,7 @@ func (cs *ConfigService) saveToFile() error {
 	var buf strings.Builder
 	sections := []string{
 		"", "api", "mcp", "data", "sync",
-		"agent", "context", "logging", "progress", "ui", "history",
+		"agent", "context", "logging", "progress", "ui", "history", "decisions",
 	}
 
 	for _, section := range sections {
@@ -374,6 +384,7 @@ func ValidConfigKeys() []string {
 	for k := range model.WakeSettingDefaults() {
 		keys = append(keys, k)
 	}
+	keys = append(keys, DecisionsRequireLinkPattern)
 	sort.Strings(keys)
 	return keys
 }
@@ -387,6 +398,7 @@ func validKeyList() string {
 	for k := range model.WakeSettingDefaults() {
 		keys = append(keys, k)
 	}
+	keys = append(keys, DecisionsRequireLinkPattern)
 	return strings.Join(keys, ", ")
 }
 
@@ -421,7 +433,7 @@ func (cs *ConfigService) loadWorkspaceKey(key, value string) {
 		cs.ignoredWake[key] = value
 		return
 	}
-	if validConfigKeys[key] {
+	if validConfigKeys[key] || isDecisionsRequireLinkKey(key) {
 		cs.values[key] = value
 		if cs.seenInFile == nil {
 			cs.seenInFile = map[string]bool{}

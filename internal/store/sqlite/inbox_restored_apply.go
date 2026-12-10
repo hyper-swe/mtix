@@ -36,7 +36,14 @@ func upgradeRestoredInboxEvent(ctx context.Context, tx *sql.Tx, e *model.SyncEve
 	if err != nil {
 		return false, fmt.Errorf("encode restored envelope clock: %w", err)
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE sync_events SET project_prefix=?,node_id=?,uid=?,payload=?,wall_clock_ts=?,lamport_clock=?,vector_clock=?,author_machine_hash=?,sync_status=? WHERE event_id=?`, e.ProjectPrefix, e.NodeID, nullableString(e.UID), string(e.Payload), e.WallClockTS, e.LamportClock, string(vc), e.AuthorMachineHash, status, e.EventID)
+	// Preserve the indexed decision representation across an equivalent envelope upgrade.
+	payload := incoming.Payload
+	if stored.Payload != incoming.Payload {
+		if _, indexed := stored.decisionMember(); indexed {
+			payload = stored.Payload
+		}
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE sync_events SET project_prefix=?,node_id=?,uid=?,payload=?,wall_clock_ts=?,lamport_clock=?,vector_clock=?,author_machine_hash=?,sync_status=? WHERE event_id=?`, e.ProjectPrefix, e.NodeID, nullableString(e.UID), payload, e.WallClockTS, e.LamportClock, string(vc), e.AuthorMachineHash, status, e.EventID)
 	if err != nil {
 		return false, fmt.Errorf("upgrade restored envelope: %w", err)
 	}

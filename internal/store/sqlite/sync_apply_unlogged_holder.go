@@ -141,6 +141,12 @@ func moveSubtreeRecorded(ctx context.Context, tx *sql.Tx, store *Store, mv subtr
 	if err := requeueMovedEvents(ctx, tx, mv.oldID, mv.newID); err != nil {
 		return err
 	}
+	// Re-addressing a pending legacy delete fires the delete triggers, which flag
+	// the decision projection stale; this store's own connection does not notice
+	// its commits, so rebuild in the same transaction (FR-24 decision index).
+	if err := store.finishDecisionRewrite(ctx, tx); err != nil {
+		return fmt.Errorf("settle decision index after move: %w", err)
+	}
 	store.noteRenumber(tx, mv.oldID, mv.newID)
 	return nil
 }

@@ -51,8 +51,9 @@ CREATE TABLE IF NOT EXISTS decision_index_meta (
     watermark_event_id TEXT,
     rebuilt_at TEXT
 );
--- Start an empty scan before the first row.
-INSERT OR IGNORE INTO decision_index_meta(id, projector_version, watermark_rowid) VALUES (1, 1, 0);
+-- A fresh install starts at the current projector version (keep equal to
+-- decisionProjectorVersion; a test pins it). A MISSING row is the rebuild signal.
+INSERT OR IGNORE INTO decision_index_meta(id, projector_version, watermark_rowid) VALUES (1, 2, 0);
 
 -- Keep the writer's local identity across rebuilds.
 CREATE TABLE IF NOT EXISTS decision_local_writes (
@@ -93,4 +94,23 @@ CREATE TABLE IF NOT EXISTS decision_ticket_refs (
 CREATE INDEX IF NOT EXISTS decision_ref_uid ON decision_ticket_refs(ref_uid);
 -- Locate affected requests by deleted path.
 CREATE INDEX IF NOT EXISTS decision_ref_path ON decision_ticket_refs(ref_path);
+
+-- Older writers also execute these local triggers. Mark changes invisible to the
+-- rowid witness and decision-event anti-join without copying mutable journal data.
+CREATE TRIGGER IF NOT EXISTS decision_delete_removed AFTER DELETE ON sync_events
+WHEN OLD.op_type='delete' BEGIN
+    UPDATE decision_index_meta SET projector_version=0 WHERE id=1 AND projector_version<>0;
+END;
+CREATE TRIGGER IF NOT EXISTS decision_delete_changed AFTER UPDATE OF uid,node_id,payload ON sync_events
+WHEN OLD.op_type='delete' AND (coalesce(NEW.uid,'')<>coalesce(OLD.uid,'')
+    OR NEW.payload IS NOT OLD.payload OR (NEW.node_id<>OLD.node_id AND
+    CASE WHEN json_valid(OLD.payload) THEN json_extract(OLD.payload,'$.path') END IS NULL)) BEGIN
+    UPDATE decision_index_meta SET projector_version=0 WHERE id=1 AND projector_version<>0;
+END;
+-- A legacy restored-mail upgrade may overwrite a decision under the same event ID.
+CREATE TRIGGER IF NOT EXISTS decision_comment_changed AFTER UPDATE OF payload ON sync_events
+WHEN OLD.op_type='comment' AND NEW.payload IS NOT OLD.payload AND
+    EXISTS(SELECT 1 FROM decision_events WHERE event_id=OLD.event_id) BEGIN
+    UPDATE decision_index_meta SET projector_version=0 WHERE id=1 AND projector_version<>0;
+END;
 `

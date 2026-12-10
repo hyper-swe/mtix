@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -221,4 +222,22 @@ func applyPragmas(ctx context.Context, db *sql.DB, path string, pragmas []pragma
 		}
 	}
 	return nil
+}
+
+// openCheckedWriter retains ownership until the integrity check succeeds.
+func openCheckedWriter(ctx context.Context, dbPath string, logger *slog.Logger, rt openRetry) (*sql.DB, error) {
+	writeDB, err := openDBWith(ctx, dbPath, true, false, rt)
+	if err != nil {
+		return nil, explainOpenError(fmt.Errorf("open write db %s: %w", dbPath, err), dbPath)
+	}
+
+	if checkErr := integrityCheckOnOpenWith(ctx, writeDB, dbPath, rt); checkErr != nil {
+		if closeErr := writeDB.Close(); closeErr != nil {
+			logger.Error("failed to close write db after integrity failure",
+				slog.Any("error", closeErr))
+		}
+		return nil, checkErr
+	}
+
+	return writeDB, nil
 }

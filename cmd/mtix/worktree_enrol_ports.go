@@ -110,11 +110,11 @@ func worktreeDSN(root string) (string, error) {
 }
 
 func withWorktreeStore(logger *slog.Logger, root string, fn func(*sqlite.Store) error) error {
-	return withStoreAt(logger, worktreeDataDir(root), fn)
+	return withStoreAt(logger, worktreeDataDir(root), filepath.Join(root, ".mtix"), fn)
 }
 
-func withStoreAt(logger *slog.Logger, dataDir string, fn func(*sqlite.Store) error) (retErr error) {
-	st, err := sqlite.New(dataDir, logger)
+func withStoreAt(logger *slog.Logger, dataDir, mtixDir string, fn func(*sqlite.Store) error) (retErr error) {
+	st, err := openProjectStore(dataDir, mtixDir, logger)
 	if err != nil {
 		return fmt.Errorf("open worktree store: %w", err)
 	}
@@ -124,7 +124,7 @@ func withStoreAt(logger *slog.Logger, dataDir string, fn func(*sqlite.Store) err
 
 func snapshotWorktree(ctx context.Context, logger *slog.Logger, dataDir string) (*service.WorktreeSnapshot, error) {
 	snap := &service.WorktreeSnapshot{}
-	err := withStoreAt(logger, dataDir, func(st *sqlite.Store) error {
+	err := withStoreAt(logger, dataDir, filepath.Dir(dataDir), func(st *sqlite.Store) error {
 		status, err := service.NewHubMarkService(st).Inspect(ctx, service.HubEvidence{})
 		if err != nil {
 			return fmt.Errorf("read hub mark: %w", err)

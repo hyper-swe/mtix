@@ -115,7 +115,7 @@ func emitEvent(ctx context.Context, tx *sql.Tx, p emitParams) error {
 		return fmt.Errorf("emit %s: resolve uid: %w", p.OpType, err)
 	}
 
-	event := &model.SyncEvent{
+	return insertEmittedEvent(ctx, tx, p.Clock, &model.SyncEvent{
 		EventID:           eventID,
 		ProjectPrefix:     projectPrefix,
 		NodeID:            p.NodeID,
@@ -129,16 +129,22 @@ func emitEvent(ctx context.Context, tx *sql.Tx, p emitParams) error {
 		AuthorMachineHash: machineHash,
 		SyncStatus:        model.SyncStatusPending,
 		CreatedAt:         time.Now().UTC(),
-	}
+	})
+}
+
+// insertEmittedEvent persists the validated journal envelope and its local
+// projections in the mutation's transaction.
+func insertEmittedEvent(ctx context.Context, tx *sql.Tx, now func() time.Time, event *model.SyncEvent) error {
 	if validateErr := event.Validate(); validateErr != nil {
-		return fmt.Errorf("emit %s: invalid event: %w", p.OpType, validateErr)
+		return fmt.Errorf("emit %s: invalid event: %w", event.OpType, validateErr)
 	}
 
 	vcJSON, err := json.Marshal(event.VectorClock)
 	if err != nil {
-		return fmt.Errorf("emit %s: marshal vector_clock: %w", p.OpType, err)
+		return fmt.Errorf("emit %s: marshal vector_clock: %w", event.OpType, err)
 	}
 
+	// Insert the validated local envelope before projecting its journal row.
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO sync_events
 		  (event_id, project_prefix, node_id, uid, op_type, payload,
@@ -152,11 +158,15 @@ func emitEvent(ctx context.Context, tx *sql.Tx, p emitParams) error {
 		event.CreatedAt.Format(time.RFC3339Nano),
 	)
 	if err != nil {
-		return fmt.Errorf("emit %s: insert sync_events: %w", p.OpType, err)
+		return fmt.Errorf("emit %s: insert sync_events: %w", event.OpType, err)
+	}
+
+	if err := scanDecisions(ctx, tx, clockOrDefault(now), event.EventID); err != nil {
+		return fmt.Errorf("index emitted event: %w", err)
 	}
 
 	if err := afterEmit(ctx, tx, event); err != nil {
-		return fmt.Errorf("emit %s: %w", p.OpType, err)
+		return fmt.Errorf("emit %s: %w", event.OpType, err)
 	}
 	return nil
 }

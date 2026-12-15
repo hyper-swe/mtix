@@ -181,7 +181,7 @@
 
 | Package | `golang.org/x/text` (`unicode/norm` only) |
 |---------|-------------------------------------------|
-| Version | v0.42.0 (already pinned indirectly; now a direct dependency) |
+| Version | v0.44.0 (already pinned indirectly; now a direct dependency) |
 | License | BSD-3-Clause |
 | Purpose | Unicode NFC normalization of decision answer text for comparison (ADR-008 section 3.2, MTIX-219.4) |
 | Status | **APPROVED** (founder ruling DESK-1.381, 2026-11-21) |

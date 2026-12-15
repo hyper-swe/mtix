@@ -18,8 +18,8 @@ func TestCryptoDependency_ApprovedVersions_ArePinned(t *testing.T) {
 	content := readCryptoDocument(t, "go.mod")
 	tests := []struct{ name, line string }{
 		{"minimum Go", "go 1.26.0"},
-		{"patched toolchain", "toolchain go1.26.11"},
-		{"approved crypto dependency", "\tgolang.org/x/crypto v0.57.0 // indirect"},
+		{"patched toolchain", "toolchain go1.26.12"},
+		{"approved crypto dependency", "\tgolang.org/x/crypto v0.60.0 // indirect"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

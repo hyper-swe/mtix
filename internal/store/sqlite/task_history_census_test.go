@@ -42,22 +42,25 @@ var historyCensus = map[string]struct {
 	// progress, content_hash, activity) or hold operator text, and their history is
 	// rekeyed where it is keyed by the id they rewrite.
 	"context.go:Store.SetAnnotations": {1, censusWired}, "context.go:Store.mutateAnnotations": {1, censusWired},
-	"progress.go:recomputeNodeProgress":                     {1, censusExcluded},
-	"dependency_removal.go:Store.recordDependencyRemoval":   {1, censusWired},
-	"dependency.go:autoBlockNode":                           {1, censusWired},
-	"dependency.go:restoreUnblockedNode":                    {1, censusWired},
-	"import_merge_keep.go:mergeUnchangedContent":            {1, censusWired},
-	"import_merge_streams.go:writeNodeStreams":              {1, censusWired},
-	"import_title_identity.go:stampNewUIDs":                 {1, censusWired},
-	"import_workflow_conflict.go:writeWorkflowGroup":        {1, censusWired},
-	"import.go:updateExportNode":                            {1, censusWired},
-	"node_renumber.go:rewriteSubtreeIDs":                    {2, censusExcluded},
-	"node_uid_unique.go:duplicateUIDMessage":                {1, censusExcluded},
-	"node_uid.go:setBackfillUID":                            {1, censusExcluded},
-	"node_uid.go:Store.backfillUIDsFromCreateEvents":        {1, censusExcluded},
-	"store.go:Store.UpdateProgress":                         {1, censusExcluded},
-	"sync_apply_ops_more.go:recomputeContentHashRow":        {1, censusExcluded},
-	"sync_apply_ops.go:syncApplier.applyComment":            {1, censusWired},
+	"progress.go:recomputeNodeProgress":                   {1, censusExcluded},
+	"dependency_removal.go:Store.recordDependencyRemoval": {1, censusWired},
+	"dependency.go:autoBlockNode":                         {1, censusWired},
+	"dependency.go:restoreUnblockedNode":                  {1, censusWired},
+	"import_merge_keep.go:mergeUnchangedContent":          {1, censusWired},
+	"import_merge_streams.go:writeNodeStreams":            {1, censusWired},
+	"import_title_identity.go:stampNewUIDs":               {1, censusWired},
+	"import_workflow_conflict.go:writeWorkflowGroup":      {1, censusWired},
+	"import.go:updateExportNode":                          {1, censusWired},
+	"node_renumber.go:rewriteSubtreeIDs":                  {2, censusExcluded},
+	"node_uid_unique.go:duplicateUIDMessage":              {1, censusExcluded},
+	"node_uid.go:setBackfillUID":                          {1, censusExcluded},
+	"node_uid.go:Store.backfillUIDsFromCreateEvents":      {1, censusExcluded},
+	"store.go:Store.UpdateProgress":                       {1, censusExcluded},
+	"sync_apply_ops_more.go:recomputeContentHashRow":      {1, censusExcluded},
+	"sync_apply_ops.go:syncApplier.applyComment":          {1, censusWired},
+	// MTIX-219.8: a decision comment appends its annotation inside
+	// WriteDecisionComment's withHistoryTx (writeDecisionTx is a recorded core).
+	"decision_store_write.go:appendDecisionAnnotation":      {1, censusWired},
 	"sync_apply_ops_more.go:syncApplier.applyDelete":        {1, censusWired},
 	"sync_apply_ops_more.go:syncApplier.applySetAcceptance": {1, censusWired},
 	"sync_apply_ops_more.go:syncApplier.applySetPrompt":     {1, censusWired},
@@ -119,7 +122,8 @@ func TestTaskHistoryCensus_UpdateNodesStatements_AreAllListed(t *testing.T) {
 // are marked wired in historyCensus. A caller must open the transaction with
 // withHistoryTx, or reach one of these through a function that already did.
 func historyRecordedCore() []string {
-	return []string{"executeTransitionTx", "executeDeferTx", "executeCancelTx", "claimNodeTx", "executeUpdateTx", "createNodeTx"}
+	return []string{"executeTransitionTx", "executeDeferTx", "executeCancelTx", "claimNodeTx", "executeUpdateTx", "createNodeTx",
+		"writeDecisionTx", "appendDecisionAnnotation"}
 }
 
 // historyEntryAllowlist names the functions that call a recorded core without
@@ -137,6 +141,7 @@ func historyEntryAllowlist() map[string]string {
 		"Store.executeTransitionTx":   "runs inside a withHistoryTx caller",
 		"Store.executeCancelTx":       "runs inside CancelNode's withHistoryTx",
 		"Store.insertAndClaimNode":    "called by createNodeTx, which records",
+		"Store.writeDecisionTx":       "runs inside WriteDecisionComment's withHistoryTx",
 	}
 }
 

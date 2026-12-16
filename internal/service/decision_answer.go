@@ -1,0 +1,191 @@
+// Copyright 2025-2026 HyperSWE
+// SPDX-License-Identifier: Apache-2.0
+
+package service
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/hyper-swe/mtix/internal/model"
+)
+
+// Answer writes an answer (ADR-008 sections 4.4, 5.3). Every refusal happens
+// before any write, and the request's inbox ack rides the same transaction.
+func (s *DecisionService) Answer(ctx context.Context, r AnswerRequest) (DecisionResult, error) {
+	if err := requireDecisionIdentity(r.Author); err != nil {
+		return DecisionResult{}, err
+	}
+	l, err := s.load(ctx, r.Ref)
+	if err != nil {
+		return DecisionResult{}, err
+	}
+	prior, err := s.retried(ctx, r.Author, r.RequestKey, "answer", l)
+	if prior != nil {
+		return *prior, nil
+	}
+	if err != nil {
+		return DecisionResult{}, err
+	}
+	value, err := checkAnswerable(l, r)
+	if err != nil {
+		return DecisionResult{}, err
+	}
+	own, err := l.ownAnswer(r.Author, value)
+	if err != nil {
+		return DecisionResult{}, err
+	}
+	if own != "" {
+		return DecisionResult{EventID: own, DecisionID: l.rec.ID, State: l.card.State, Idempotent: true}, nil
+	}
+	return s.writeAnswer(ctx, l, r)
+}
+
+// checkAnswerable runs every refusal that precedes an answer write: closed or
+// applied card, authority, then content. It returns the normalised value.
+func checkAnswerable(l loaded, r AnswerRequest) (decisionAnswerValue, error) {
+	if err := l.closedErr(); err != nil {
+		return decisionAnswerValue{}, err
+	}
+	if l.card.State == DecisionApplied {
+		return decisionAnswerValue{}, decisionFail(DecisionAppliedCode, "", "decision %s is already applied", DecisionShortID(l.rec.ID))
+	}
+	if err := checkAnswerAuthority(l, r); err != nil {
+		return decisionAnswerValue{}, err
+	}
+	return checkAnswerContent(l, r.Answer)
+}
+
+// writeAnswer builds the answer payload and writes it with the request's ack.
+func (s *DecisionService) writeAnswer(ctx context.Context, l loaded, r AnswerRequest) (DecisionResult, error) {
+	p := model.DecisionPayload{DecisionAnswer: &r.Answer}
+	raw, err := fixedPayload(model.DecisionHeader{V: 1, Kind: "answer", RequestKey: r.RequestKey}, l.rec.ID, p, r.Author)
+	if err != nil {
+		return DecisionResult{}, err
+	}
+	body := fmt.Sprintf("Answer to your decision %s: option %s; decider %s (%s, declared); channel %s. Confirm with: mtix decisions show %s --json",
+		DecisionShortID(l.rec.ID), r.Answer.Option, r.Author, r.Answer.Decider.Kind, r.Answer.Channel, DecisionShortID(l.rec.ID))
+	w := DecisionWrite{Author: r.Author, To: l.asker(), AckAgent: r.Author, AckEvent: l.rec.ID,
+		Build: func(DecisionBuild) (DecisionBuilt, error) { return DecisionBuilt{Payload: raw, Body: body}, nil }}
+	return s.write(ctx, l, w, "answer")
+}
+
+// isUserChannel reports the channels a person answers through (ADR-008 5.2).
+func isUserChannel(c string) bool {
+	return c == "cli-tty" || c == "web" || strings.HasPrefix(c, "frontend:")
+}
+
+func checkAnswerAuthority(l loaded, r AnswerRequest) error {
+	req := l.req.Payload.DecisionRequest
+	switch {
+	case r.Author == l.asker():
+		return decisionFail(DecisionSelfAnswer, "answer as the addressee", "the asker %q cannot answer its own decision", r.Author)
+	case r.Author != l.req.To && !stringIn(r.Author, req.Answerers):
+		return decisionFail(DecisionNotAnAnswerer, "", "%q is not the addressee or a listed answerer", r.Author)
+	}
+	switch r.Answer.Decider.Kind {
+	case "user":
+		if !isUserChannel(r.Answer.Channel) {
+			return decisionFail(DecisionUserChannel, "answer from a terminal or the web view", "channel %q is not a user channel", r.Answer.Channel)
+		}
+	case "agent":
+		if req.AnswerableBy != "any" {
+			return decisionFail(DecisionUserChannel, "a person must answer", "this decision is answerable by a user only")
+		}
+	default:
+		return decisionFail(DecisionInvalidInput, "", "decider kind %q is not user or agent", r.Answer.Decider.Kind)
+	}
+	if strings.HasPrefix(r.Answer.Channel, "frontend:") && r.Answer.Attestation == nil {
+		return decisionFail(DecisionAttestation, "", "a front-end answer needs an attestation")
+	}
+	return nil
+}
+
+// checkAnswerContent validates links, option, input and note, and returns the
+// normalised answer value used for duplicate detection.
+func checkAnswerContent(l loaded, a model.DecisionAnswer) (decisionAnswerValue, error) {
+	req := l.req.Payload.DecisionRequest
+	if err := checkLinksOpened(req.Links, a.OpenedLinks); err != nil {
+		return decisionAnswerValue{}, err
+	}
+	input, ierr := NormalizeDecisionText(a.InputValue)
+	note, nerr := NormalizeDecisionText(a.Note)
+	if ierr != nil || nerr != nil {
+		return decisionAnswerValue{}, decisionFail(DecisionInvalidInput, "", "answer text cannot be normalised")
+	}
+	if len(req.Options) == 0 && note == "" {
+		return decisionAnswerValue{}, decisionFail(DecisionNoteRequired, "", "a free-text decision needs a note")
+	}
+	if err := checkOptionNeeds(req.Options, a.Option, input, note); err != nil {
+		return decisionAnswerValue{}, err
+	}
+	if err := ValidateDecisionAnswer(l.req.Payload, model.DecisionPayload{DecisionAnswer: &a}); err != nil {
+		return decisionAnswerValue{}, decisionFail(DecisionInvalidInput, "", "%v", err)
+	}
+	return decisionAnswerValue{option: a.Option, input: input, note: note}, nil
+}
+
+// checkLinksOpened refuses an answer while a link marked open-before-answer is unopened.
+func checkLinksOpened(links []model.DecisionLink, opened []int) error {
+	for i, link := range links {
+		if link.OpenBeforeAnswer && !containsInt(opened, i) {
+			return decisionFail(DecisionLinkNotOpened, "open the link, then answer", "link %d must be opened before answering", i)
+		}
+	}
+	return nil
+}
+
+// checkOptionNeeds refuses a chosen option whose required input or note is empty.
+func checkOptionNeeds(options []model.DecisionOption, chosen, input, note string) error {
+	for _, o := range options {
+		if o.ID != chosen {
+			continue
+		}
+		if o.Input != nil && o.Input.Required && input == "" {
+			return decisionFail(DecisionInputRequired, "", "option %q needs an input value", o.ID)
+		}
+		if o.NoteRequired && note == "" {
+			return decisionFail(DecisionNoteRequired, "", "option %q needs a note", o.ID)
+		}
+	}
+	return nil
+}
+
+func containsInt(list []int, v int) bool {
+	for _, x := range list {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+// ownAnswer implements the duplicate rule of ADR-008 section 4.4: the same
+// value by the same author is idempotent; a different value while the card is
+// answered is CONFLICT. A refused answer no longer counts.
+func (l loaded) ownAnswer(author string, v decisionAnswerValue) (string, error) {
+	refused := make(map[string]bool)
+	for _, id := range l.card.RefusedAnswers {
+		refused[id] = true
+	}
+	for id, have := range l.validAnswers() {
+		if refused[id] || l.answerAuthor(id) != author {
+			continue
+		}
+		if have == v {
+			return id, nil
+		}
+		return "", decisionFail(DecisionConflict, "", "you already answered this decision differently")
+	}
+	return "", nil
+}
+
+func (l loaded) answerAuthor(id string) string {
+	for i := range l.rec.Events {
+		if l.rec.Events[i].ID == id {
+			return l.rec.Events[i].Author
+		}
+	}
+	return ""
+}

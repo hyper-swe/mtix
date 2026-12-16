@@ -251,3 +251,96 @@ func TestGoWorkflow_CmdShards_RunFourHashShardsOnBothOSesWithUnchangedFlags(t *t
 	pg := jobs["test-go-postgres-cmd"].Strategy.Matrix.Shard
 	require.Equal(t, job.Strategy.Matrix.Shard, pg)
 }
+
+// readWorkflowDocument parses a workflow file as a generic YAML tree.
+func readWorkflowDocument(t *testing.T, name string) map[string]any {
+	t.Helper()
+	source, err := os.ReadFile("../.github/workflows/" + name)
+	require.NoError(t, err)
+	var doc map[string]any
+	require.NoError(t, yaml.Unmarshal(source, &doc))
+	return doc
+}
+
+// cancelInProgressValues returns every cancel-in-progress value found at any
+// depth of a parsed workflow, so a job-level group cannot hide one.
+func cancelInProgressValues(node any) []any {
+	var found []any
+	switch typed := node.(type) {
+	case map[string]any:
+		for key, value := range typed {
+			if key == "cancel-in-progress" {
+				found = append(found, value)
+			}
+			found = append(found, cancelInProgressValues(value)...)
+		}
+	case []any:
+		for _, value := range typed {
+			found = append(found, cancelInProgressValues(value)...)
+		}
+	}
+	return found
+}
+
+// concurrencyBlocks returns every concurrency value found at any depth of a
+// parsed workflow, top level and job level alike.
+func concurrencyBlocks(node any) []any {
+	var found []any
+	switch typed := node.(type) {
+	case map[string]any:
+		for key, value := range typed {
+			if key == "concurrency" {
+				found = append(found, value)
+			}
+			found = append(found, concurrencyBlocks(value)...)
+		}
+	case []any:
+		for _, value := range typed {
+			found = append(found, concurrencyBlocks(value)...)
+		}
+	}
+	return found
+}
+
+// MTIX-332: a new commit on a pull request cancels the superseded CI run, so
+// stacked runs do not saturate the shared hosted runner pool. Every other run
+// (a push to main, the nightly schedule) gets its own per-run group, so it is
+// never cancelled and never queued behind or replaced by another run.
+func TestCIWorkflow_Concurrency_CancelsOnlySupersededPullRequestRuns(t *testing.T) {
+	doc := readWorkflowDocument(t, "ci.yml")
+	require.Equal(t, map[string]any{
+		"group":              "ci-${{ github.event.pull_request.number || github.run_id }}",
+		"cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
+	}, doc["concurrency"])
+}
+
+// MTIX-332: GitHub keeps one running and one pending run per group, and a new
+// pending run replaces the older one, so a shared non-PR key (github.ref) would
+// drop main commits. The only concurrency block in ci.yml is the top-level one,
+// and its non-PR fallback is per run.
+func TestCIWorkflow_Concurrency_NonPullRequestRunsNeverShareAGroup(t *testing.T) {
+	doc := readWorkflowDocument(t, "ci.yml")
+	blocks := concurrencyBlocks(doc)
+	require.Len(t, blocks, 1, "no job-level concurrency may cancel or queue main runs")
+	group, _ := blocks[0].(map[string]any)["group"].(string)
+	require.Contains(t, group, "github.run_id")
+	require.NotContains(t, group, "github.ref")
+	require.NotContains(t, group, "github.sha")
+	for _, value := range cancelInProgressValues(doc) {
+		require.Equal(t, "${{ github.event_name == 'pull_request' }}", value)
+	}
+}
+
+// MTIX-332: the release gate, the dispatched remote bar (whose caller polls one
+// specific run, so a cancelled or replaced run would read as a red bar) and the
+// cloud contract gate carry no concurrency block at all: even a group with
+// cancel-in-progress false drops a pending run when another is queued.
+func TestWorkflowConcurrency_NonCIWorkflows_HaveNoConcurrencyBlock(t *testing.T) {
+	for _, name := range []string{"release.yml", "remote-bar.yml", "cloud-contract.yml"} {
+		t.Run(name, func(t *testing.T) {
+			doc := readWorkflowDocument(t, name)
+			require.Empty(t, concurrencyBlocks(doc), "%s must have no concurrency block", name)
+			require.Empty(t, cancelInProgressValues(doc), "%s must not cancel runs in progress", name)
+		})
+	}
+}

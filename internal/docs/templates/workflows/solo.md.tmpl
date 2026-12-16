@@ -73,6 +73,8 @@ machines is not a supported topology.
 
 ## Disaster recovery
 
+After a journal rewind, each checkout rebuilds the decision index from surviving events. To recover addressed decisions, use a database snapshot or an export containing the inbox journal. A board-only export carries no decision events.
+
 Solo DR is git-driven and intentionally minimal:
 
 1. Clone the repo to a new machine.

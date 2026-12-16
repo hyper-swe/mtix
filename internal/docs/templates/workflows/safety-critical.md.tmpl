@@ -214,6 +214,8 @@ within a single hub instance.
 
 ## Disaster recovery
 
+After a journal rewind, each checkout rebuilds the decision index from surviving events. To recover addressed decisions, use a database snapshot or an export containing the inbox journal. A board-only export carries no decision events.
+
 This procedure is the canonical mtix DR runbook for the hub.
 Individual CLI loss is covered by `mtix sync clone` against the live
 hub. Clone refuses, naming the event and writing nothing, while the hub

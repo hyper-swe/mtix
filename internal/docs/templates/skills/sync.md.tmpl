@@ -15,6 +15,13 @@ decision index from those events and keeps its own first-seen times and
 acknowledgements. A fresh checkout establishes its baseline when a clone or
 pull reaches the hub head. A relay-only checkout waits for an empty drain.
 
+After discard, replace-import drops or inbox recovery, the decision index is rebuilt
+from the surviving journal in the same transaction. Restoring a database snapshot
+checks the index on the first write after open. If an older client rewrites the journal while
+a store is open, its next write checks the index. A board-only export carries no decision journal.
+A private export or salvage file can restore the addressed decision comments it contains.
+Reindexing sends no messages and preserves local acknowledgements.
+
 New comment events carry the annotation identity, creation time, addressee and
 resolved state. Push then pull (or clone a fresh checkout) preserves these fields;
 resolving or unresolving updates the original annotation and does not deliver a

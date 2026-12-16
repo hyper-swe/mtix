@@ -17,8 +17,8 @@ import (
 
 // newSyncBackfillCmd creates `mtix sync backfill` per MTIX-15.13.1.
 //
-// Synthesizes sync_events rows for every existing node, annotation,
-// and dependency in the local SQLite. Used by v0.1.x → v0.2.0-beta
+// Synthesizes sync_events rows for live nodes, their annotations,
+// and dependencies between live nodes in the local SQLite. Used by v0.1.x → v0.2.0-beta
 // upgraders so their pre-FR-18 history flows to the hub on the next
 // `mtix sync push`.
 func newSyncBackfillCmd() *cobra.Command {
@@ -26,9 +26,9 @@ func newSyncBackfillCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "backfill",
 		Short: "Synthesize sync_events from existing nodes (v0.1.x → v0.2.0-beta upgraders)",
-		Long: `Walk the canonical nodes, annotations, and dependencies tables and emit
-sync_events rows so the next 'mtix sync push' populates the hub with
-the full project history.
+		Long: `Emit sync events for live tasks, their annotations, and dependencies between
+live tasks. A live child of a soft-deleted parent keeps its ID and is emitted
+without a parent. The next 'mtix sync push' sends these events to the hub.
 
 Use this command ONCE per project, after upgrading from v0.1.x to
 v0.2.0-beta. Existing teammates run 'mtix sync clone' against the

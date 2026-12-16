@@ -43,6 +43,10 @@ this change does not provide pre-upgrade convergence. Legacy identity migration
 is tracked by MTIX-112.17.16.20. Do not guess which rows to merge from matching
 text or timestamps.
 
+Sync backfill includes live tasks and dependencies whose endpoints are both
+live. A live child of a soft-deleted parent keeps its ID and is emitted
+without a parent. The dry run counts the same events.
+
 Current-client backfill carries available annotation identity, author, creation
 time, addressee and resolution, plus the stored completion time even on an open
 rerun task. An original annotation `id` that is absent cannot be recovered;

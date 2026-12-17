@@ -184,6 +184,34 @@ func readLocalFile(path string) ([]byte, error) {
 // goes first and the binding second, so an interrupted save reads as no usable
 // copy. A symlink at either target refuses.
 func SaveVerified(localDir string, doc *Relay, bind Binding, mode SaveMode) error {
+	return saveVerified(realFS{}, localDir, doc, bind, mode)
+}
+
+// fsOps is the filesystem a verified-copy save writes through (FR-21 section
+// 5.6, MTIX-64.9.5.2). SaveVerified passes realFS; a test passes a fake to
+// show how a failed temp file, rename or directory open is reported.
+type fsOps interface {
+	CreateTemp(dir, pattern string) (*os.File, error)
+	Rename(oldpath, newpath string) error
+	Open(name string) (*os.File, error)
+}
+
+// realFS is the operating system's filesystem.
+type realFS struct{}
+
+// CreateTemp creates a temp file in dir.
+func (realFS) CreateTemp(dir, pattern string) (*os.File, error) { return os.CreateTemp(dir, pattern) }
+
+// Rename replaces newpath with oldpath.
+func (realFS) Rename(oldpath, newpath string) error { return os.Rename(oldpath, newpath) }
+
+// Open opens a path the caller fixed inside the peer's own local relay directory.
+func (realFS) Open(name string) (*os.File, error) {
+	return os.Open(name) // #nosec G304 -- the peer's own local relay directory
+}
+
+// saveVerified is SaveVerified writing through fs.
+func saveVerified(fs fsOps, localDir string, doc *Relay, bind Binding, mode SaveMode) error {
 	if err := doc.validate(); err != nil {
 		return fmt.Errorf("save verified copy: %w", err)
 	}
@@ -207,10 +235,10 @@ func SaveVerified(localDir string, doc *Relay, bind Binding, mode SaveMode) erro
 	if err != nil {
 		return fmt.Errorf("encode binding: %w", err)
 	}
-	if copyErr := writeAtomic(localDir, VerifiedCopyName, body); copyErr != nil {
+	if copyErr := writeAtomic(fs, localDir, VerifiedCopyName, body); copyErr != nil {
 		return copyErr
 	}
-	return writeAtomic(localDir, VerifiedBindingName, append(bindBody, '\n'))
+	return writeAtomic(fs, localDir, VerifiedBindingName, append(bindBody, '\n'))
 }
 
 // enforceSaveMode applies the mode rules to the stored copy; skip means the
@@ -251,12 +279,12 @@ func checkModeAgainstPrior(mode SaveMode, have bool, prior *Relay) error {
 }
 
 // writeAtomic writes dir/name through a same-directory temp file.
-func writeAtomic(dir, name string, body []byte) error {
+func writeAtomic(fs fsOps, dir, name string, body []byte) error {
 	target := filepath.Join(dir, name)
 	if info, err := os.Lstat(target); err == nil && !info.Mode().IsRegular() {
 		return fmt.Errorf("save verified copy: %s is a link or not a regular file", target)
 	}
-	tmp, err := os.CreateTemp(dir, ".tmp-"+name+"-*")
+	tmp, err := fs.CreateTemp(dir, ".tmp-"+name+"-*")
 	if err != nil {
 		return fmt.Errorf("create temp in %s: %w", dir, err)
 	}
@@ -266,11 +294,11 @@ func writeAtomic(dir, name string, body []byte) error {
 		_ = os.Remove(tmpName)
 		return fmt.Errorf("write %s: %w", target, werr)
 	}
-	if err := os.Rename(tmpName, target); err != nil {
+	if err := fs.Rename(tmpName, target); err != nil {
 		_ = os.Remove(tmpName)
 		return fmt.Errorf("replace %s: %w", target, err)
 	}
-	return syncDir(dir)
+	return syncDir(fs, dir)
 }
 
 func writeAll(f *os.File, body []byte) error {
@@ -280,11 +308,11 @@ func writeAll(f *os.File, body []byte) error {
 
 // syncDir makes a rename durable. Windows cannot sync a directory handle, so
 // there the rename's own durability is all the platform offers.
-func syncDir(dir string) error {
+func syncDir(fs fsOps, dir string) error {
 	if runtime.GOOS == "windows" {
 		return nil
 	}
-	d, err := os.Open(dir) // #nosec G304 -- the peer's own local relay directory
+	d, err := fs.Open(dir)
 	if err != nil {
 		return fmt.Errorf("open %s for sync: %w", dir, err)
 	}

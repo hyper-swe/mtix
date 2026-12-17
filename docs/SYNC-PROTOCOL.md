@@ -735,7 +735,7 @@ the end, `quarantine: N pulled events held, not applied` on stdout. `mtix
 sync status` shows `quarantined events` (`quarantined_events` in
 `--json`). `mtix sync quarantine list` (`--json` for an array) lists
 every quarantined event read-only through the service layer: event id,
-node, op, attempts, first seen, last attempt and reason, and in JSON
+node, op, author, attempts, first seen, last attempt and reason, and in JSON
 also the Lamport clock, source and CLI version. `mtix sync doctor` has a
 `quarantined events` check that fails while any pulled event is unacknowledged; its
 detail says the events are retried on every pull, to run `mtix sync
@@ -1296,7 +1296,7 @@ a `link_dep` with a missing end (`linkDepEndMissing`)
 then `, node not found`), in the batch's transaction. Before each apply the
 clone runs the pull's rule for events behind a quarantined creation
 (`refuseBehindQuarantinedCreate`): an event about a task whose creation is
-quarantined is held with the same marker and a reason ending `, held behind a
+quarantined is held with the same marker and a reason containing `, held behind a
 quarantined creation`, never applied as a no-op, and applies after the
 creation on retry in Lamport order (a delete is not lost, the task is not
 resurrected); any other apply failure still fails
@@ -1307,6 +1307,18 @@ creation came later in the log is applied. The clone prints the orphan count,
 every pull retries the events, `mtix sync doctor` names them and prints the
 acknowledge command, and a resumed clone records each orphan once
 (MTIX-95.37.1).
+
+A pull quarantines the same events without the marker. Whether one can be
+acknowledged is decided by the state of the store, not by the stored reason,
+which is the reason of the first failure and is never rewritten
+(`QuarantinedPullOrphan`, `internal/store/sqlite/sync_quarantine_orphan.go`).
+The event must pass, now, what a pull checks before the apply (the clock bound,
+the envelope) and what the apply refuses whatever tasks exist (a payload it
+cannot read, a uid or number a local task holds), and the task it needs must
+have no row here (a soft-deleted task still has one). An event behind quarantined
+creations must wait for a missing task through each of them. A delete or an unlink needs no
+task. The receipt changes nothing in the retry: the event applies if its task
+arrives. No event, operation or hub state is added (MTIX-112.17.16.54).
 
 ## Push lock (single-flight per CLI)
 

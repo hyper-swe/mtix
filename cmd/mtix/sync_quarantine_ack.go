@@ -15,22 +15,22 @@ import (
 	"github.com/hyper-swe/mtix/internal/service"
 )
 
-// newSyncQuarantineAcknowledgeCmd exposes audited local recovery (MTIX-187.2).
-func newSyncQuarantineAcknowledgeCmd() *cobra.Command {
-	var reason, handle string
-	cmd := &cobra.Command{
-		Use:   "acknowledge (<event-id> | --handle <handle>) --reason <text>",
-		Short: "Record a local receipt accepting an invalid-id pulled event as unapplied",
-		Long: `Acknowledge one retained pull or sweep event refused for an invalid node id,
-or one orphaned dependent event 'mtix sync clone' quarantined (reason starting
-'clone origin: orphaned dependent event').
+// syncQuarantineAcknowledgeLong is the help text of mtix sync quarantine acknowledge.
+const syncQuarantineAcknowledgeLong = `Acknowledge one retained pull or sweep event refused for an invalid node id,
+one orphaned dependent event 'mtix sync clone' quarantined (reason starting
+'clone origin: orphaned dependent event'), or one pulled event that needs a
+task missing here: its own task, the parent of a creation or an end of a link.
+That is checked when the command runs, not read from the stored reason, and an
+event that anything else refuses too is not accepted. First take the steps
+'mtix sync doctor' prints: the task may be late or have to be re-created.
 The required reason and resolved author, UTC time and exact raw-event SHA256
 are recorded in an immutable local receipt. Repeating the command returns
 the first receipt, marking already_acknowledged in JSON or explaining that
 the supplied reason was not recorded in text. The reason is limited to
 500 UTF-8 bytes. No terminal or hub connection is required.
 
-The event stays quarantined and unapplied; every pull still retries it.
+The event stays quarantined and unapplied; every pull still retries it, and
+applies it if its task arrives.
 This does not repair or remove it, change the hub or acknowledge another
 replica. Push holds, unrelated failures and malformed retained events are
 refused. Doctor passes its quarantine check only when no unacknowledged
@@ -41,7 +41,15 @@ id bytes, printed as at least 12 hex characters (longer when two retained
 events share the shorter prefix). 8 hex characters are accepted when
 unambiguous; an ambiguous prefix is refused with the length that separates the
 events. 'mtix sync quarantine list' and 'mtix sync doctor' print the handle. Use
-the handle when the id holds NUL, invalid UTF-8 or characters that cannot be typed.`,
+the handle when the id holds NUL, invalid UTF-8 or characters that cannot be typed.`
+
+// newSyncQuarantineAcknowledgeCmd exposes audited local recovery (MTIX-187.2).
+func newSyncQuarantineAcknowledgeCmd() *cobra.Command {
+	var reason, handle string
+	cmd := &cobra.Command{
+		Use:   "acknowledge (<event-id> | --handle <handle>) --reason <text>",
+		Short: "Record a local receipt accepting an invalid-id or orphaned pulled event as unapplied",
+		Long:  syncQuarantineAcknowledgeLong,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if handle != "" {
 				return syncExactArgs(0)(cmd, args)

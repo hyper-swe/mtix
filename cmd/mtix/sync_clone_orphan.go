@@ -35,6 +35,10 @@ const (
 	holdNone cloneHold = iota
 	// holdMissing: its task, or the parent of a creation, does not exist in this clone.
 	holdMissing
+	// holdMissingTarget: a link_dep whose own task exists here and whose target does not.
+	holdMissingTarget
+	// holdMissingBoth: a link_dep with neither its task nor its target here.
+	holdMissingBoth
 	// holdBehind: its task exists or may exist, but a creation it depends on is
 	// quarantined; it waits behind it and applies after it.
 	holdBehind
@@ -42,13 +46,14 @@ const (
 
 // cloneHeld is an event a committed batch newly quarantined, for the report.
 type cloneHeld struct {
-	event  *model.SyncEvent
-	behind bool
+	event *model.SyncEvent
+	kind  cloneHold
 }
 
 // applyCloneEvent applies e in its own savepoint and returns why this call
 // stored e in the quarantine, or holdNone: holdMissing when its apply failed
-// with ErrNotFound or it is a creation whose parent task is absent,
+// with ErrNotFound or it is a creation whose parent task is absent (for a
+// link, missingKind names the absent end),
 // holdBehind when it waits behind a quarantined creation. An event already
 // quarantined (an interrupted clone resumed) is left as it is and is not
 // reported again. Any other apply failure is returned.
@@ -84,7 +89,11 @@ func applyCloneEvent(ctx context.Context, tx *sql.Tx, in pullIngest, e *model.Sy
 	if !orphan {
 		return holdNone, fmt.Errorf("apply %s: %w", format.EventID(e.EventID), rejected)
 	}
-	return holdMissing, quarantineCloneOrphan(ctx, tx, in, e, sqlite.CloneNotFoundReason, rejected)
+	kind, err := missingKind(ctx, tx, e)
+	if err != nil {
+		return holdNone, err
+	}
+	return kind, quarantineCloneOrphan(ctx, tx, in, e, sqlite.CloneNotFoundReason, rejected)
 }
 
 // quarantineCloneOrphan stores e in the quarantine as source pull with a
@@ -132,11 +141,27 @@ func isOrphanFailure(ctx context.Context, tx *sql.Tx, e *model.SyncEvent, reject
 // means orphan. An edge whose payload cannot be read, or whose ends both
 // exist, is not an orphan.
 func linkDepEndMissing(ctx context.Context, tx *sql.Tx, e *model.SyncEvent) (bool, error) {
-	var p model.LinkDepPayload
-	if err := json.Unmarshal(e.Payload, &p); err != nil || p.DependsOnNodeID == "" {
+	target := linkTarget(e)
+	if target == "" {
 		return false, nil
 	}
-	var from, to int
+	from, to, err := linkEndsHere(ctx, tx, e, target)
+	return err == nil && (!from || !to), err
+}
+
+// linkTarget returns the task a link_dep points to, or "" when e is no
+// link_dep or its payload cannot be read.
+func linkTarget(e *model.SyncEvent) string {
+	var p model.LinkDepPayload
+	if e.OpType != model.OpLinkDep || json.Unmarshal(e.Payload, &p) != nil {
+		return ""
+	}
+	return p.DependsOnNodeID
+}
+
+// linkEndsHere reports whether this clone holds the source and the target of
+// the link_dep e, as linkDepEndMissing describes.
+func linkEndsHere(ctx context.Context, tx *sql.Tx, e *model.SyncEvent, target string) (from, to bool, err error) {
 	// Whether the resolved source id and the target id exist as nodes. A
 	// soft-deleted row still satisfies the dependencies foreign key. The
 	// source is the live uid holder when the event carries a uid (the
@@ -145,19 +170,44 @@ func linkDepEndMissing(ctx context.Context, tx *sql.Tx, e *model.SyncEvent) (boo
 		`SELECT EXISTS(SELECT 1 FROM nodes WHERE id = COALESCE(
 		            (SELECT id FROM nodes WHERE uid = ? AND uid <> '' AND deleted_at IS NULL), ?)),
 		        EXISTS(SELECT 1 FROM nodes WHERE id = ?)`,
-		e.UID, e.NodeID, p.DependsOnNodeID).Scan(&from, &to); err != nil {
-		return false, fmt.Errorf("check ends of %s: %w", format.EventID(e.EventID), err)
+		e.UID, e.NodeID, target).Scan(&from, &to); err != nil {
+		return false, false, fmt.Errorf("check ends of %s: %w", format.EventID(e.EventID), err)
 	}
-	return from == 0 || to == 0, nil
+	return from, to, nil
+}
+
+// missingKind says which task the orphan e lacks here: for a link its source,
+// its target or both, so the report never calls the link's own task missing
+// when only the target is (MTIX-112.17.16.30); otherwise the event's own task.
+func missingKind(ctx context.Context, tx *sql.Tx, e *model.SyncEvent) (cloneHold, error) {
+	target := linkTarget(e)
+	if target == "" {
+		return holdMissing, nil
+	}
+	from, to, err := linkEndsHere(ctx, tx, e, target)
+	switch {
+	case err != nil:
+		return holdNone, err
+	case from && !to:
+		return holdMissingTarget, nil
+	case !from && !to:
+		return holdMissingBoth, nil
+	}
+	return holdMissing, nil
 }
 
 // reportCloneOrphans names, on w, each event a committed batch quarantined,
-// and says whether its task does not exist here or it waits behind a
-// quarantined creation.
+// and says which task does not exist here, its own or the target of a link,
+// or that it waits behind a quarantined creation.
 func reportCloneOrphans(w io.Writer, held []cloneHeld) {
 	for _, h := range held {
 		why := "its task does not exist in this clone"
-		if h.behind {
+		switch h.kind {
+		case holdMissingTarget:
+			why = "its target " + format.EventID(linkTarget(h.event)) + " does not exist in this clone"
+		case holdMissingBoth:
+			why = "its task and its target " + format.EventID(linkTarget(h.event)) + " do not exist in this clone"
+		case holdBehind:
 			why = "held behind a quarantined creation; it applies after the creation"
 		}
 		fmt.Fprintf(w, "clone: quarantined event %s (%s on %s): %s; see 'mtix sync quarantine list'\n",
@@ -171,7 +221,7 @@ func reportCloneOrphans(w io.Writer, held []cloneHeld) {
 func cloneCompleteLine(pulled, batches, orphans int) string {
 	line := fmt.Sprintf("clone complete: %d events applied across %d batches", pulled, batches)
 	if orphans > 0 {
-		line += fmt.Sprintf("; %d orphaned events quarantined (their task was never created here); "+
+		line += fmt.Sprintf("; %d orphaned events quarantined (a task each needs does not exist here); "+
 			"run 'mtix sync quarantine list' to see them and 'mtix sync doctor' for the fix", orphans)
 	}
 	return line + "\n"

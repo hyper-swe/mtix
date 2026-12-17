@@ -71,6 +71,11 @@ func TestSyncServiceAcknowledgeQuarantine_StoredRawEligibility_Atomic(t *testing
 	for _, tc := range append(append(quarantineAckEligibilityCases(), quarantineAckReferenceCases()...), quarantineAckMalformedCases()...) {
 		t.Run(tc.name, func(t *testing.T) {
 			svc, st, _ := newTestSyncService(t)
+			if tc.name == "foreign invalid parent is unrelated" {
+				// Both ends of the link are here: with one missing the event
+				// could be acknowledged for that (MTIX-112.17.16.54).
+				createAckTasks(t, st, "TEST-1", "TEST-2")
+			}
 			seedQuarantineAck(t, st, tc)
 			before, err := st.QuarantinePage(t.Context(), nil, 10)
 			require.NoError(t, err)

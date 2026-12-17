@@ -51,8 +51,9 @@ func newSyncQuarantineListCmd() *cobra.Command {
 		Use:   "list",
 		Short: "List quarantined and held events (read-only)",
 		Long: `List the events held in the local quarantine, in Lamport clock order,
-then event id: handle, event id, node, op, failed attempts, first seen, last
-attempt and the reason the event was quarantined. --json adds the Lamport
+then event id: handle, event id, node, op, author, failed attempts, first seen,
+last attempt and the reason the event was quarantined. The author is who the
+event says wrote it, with control characters escaped, or unknown. --json adds the Lamport
 clock, the event_id_sha256, the source (pull or sweep for a pulled event, push for an event
 push holds, relay for a record relay ingest skipped) and the mtix version that recorded it.
 A relay row carries a relay object: peer, relay sequence, state, resolution and the
@@ -114,10 +115,10 @@ func printQuarantineTable(w io.Writer, events []service.QuarantinedEvent) error 
 		return err
 	}
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "HANDLE\tEVENT ID\tNODE\tOP\tATTEMPTS\tFIRST SEEN\tLAST ATTEMPT\tREASON")
+	fmt.Fprintln(tw, "HANDLE\tEVENT ID\tNODE\tOP\tAUTHOR\tATTEMPTS\tFIRST SEEN\tLAST ATTEMPT\tREASON")
 	for _, q := range events {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-			q.Handle, format.EventID(q.EventID), oneLine(q.NodeID), oneLine(q.OpType), strconv.Itoa(q.Attempts),
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+			q.Handle, format.EventID(q.EventID), oneLine(q.NodeID), oneLine(q.OpType), oneLine(q.Author), strconv.Itoa(q.Attempts),
 			oneLine(q.FirstSeen), oneLine(q.LastAttempt), oneLine(quarantineDisplayReason(q)))
 	}
 	return tw.Flush()

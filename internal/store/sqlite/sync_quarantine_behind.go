@@ -29,6 +29,26 @@ import (
 // link target belongs to a creation that is quarantined.
 var ErrBehindQuarantinedCreate = errors.New("depends on a quarantined create")
 
+// quarantinedCreatesBehind selects every quarantined pull or sweep creation
+// (never a held push event) whose uid is the event's uid, or whose number is
+// one the event depends on. createsBehindArgs gives its arguments.
+const quarantinedCreatesBehind = `
+		  FROM sync_quarantine q
+		 WHERE q.source <> 'push' AND q.event_id <> ? AND json_valid(q.raw_event)
+		   AND json_extract(q.raw_event, '$.op_type') = 'create_node'
+		   AND ((? <> '' AND COALESCE(NULLIF(json_extract(q.raw_event, '$.uid'), ''), q.event_id) = ?)
+		        OR json_extract(q.raw_event, '$.node_id') IN (SELECT CAST(unhex(value) AS TEXT) FROM json_each(?)))
+		 ORDER BY q.event_id`
+
+// createsBehindArgs returns the arguments of quarantinedCreatesBehind for e.
+func createsBehindArgs(e *model.SyncEvent) ([]any, error) {
+	numbers, err := hexIDList(dependencyNumbers(e))
+	if err != nil {
+		return nil, fmt.Errorf("event %s: encode numbers: %w", format.EventID(e.EventID), err)
+	}
+	return []any{e.EventID, e.UID, e.UID, numbers}, nil
+}
+
 // QuarantinedCreateBehind returns the id of a quarantined pulled creation
 // that e depends on, or "" when it depends on none, in the caller's
 // transaction. e depends on a creation when it carries the creation's uid
@@ -42,22 +62,13 @@ var ErrBehindQuarantinedCreate = errors.New("depends on a quarantined create")
 // are ASCII; they are bound as a hex list like every id list
 // (MTIX-187.7.15), so an arbitrary byte sequence still matches only itself.
 func QuarantinedCreateBehind(ctx context.Context, tx *sql.Tx, e *model.SyncEvent) (string, error) {
-	numbers := dependencyNumbers(e)
-	arg, err := hexIDList(numbers)
+	args, err := createsBehindArgs(e)
 	if err != nil {
-		return "", fmt.Errorf("event %s: encode numbers: %w", format.EventID(e.EventID), err)
+		return "", err
 	}
 	var id string
-	// The first quarantined pull or sweep creation (never a held push event)
-	// whose uid is the event's uid, or whose number is one the event depends on.
-	err = tx.QueryRowContext(ctx, `
-		SELECT q.event_id FROM sync_quarantine q
-		 WHERE q.source <> 'push' AND q.event_id <> ? AND json_valid(q.raw_event)
-		   AND json_extract(q.raw_event, '$.op_type') = 'create_node'
-		   AND ((? <> '' AND COALESCE(NULLIF(json_extract(q.raw_event, '$.uid'), ''), q.event_id) = ?)
-		        OR json_extract(q.raw_event, '$.node_id') IN (SELECT CAST(unhex(value) AS TEXT) FROM json_each(?)))
-		 ORDER BY q.event_id LIMIT 1`,
-		e.EventID, e.UID, e.UID, arg).Scan(&id)
+	// One is enough to refuse e: the first by event id.
+	err = tx.QueryRowContext(ctx, `SELECT q.event_id`+quarantinedCreatesBehind+` LIMIT 1`, args...).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -65,6 +76,35 @@ func QuarantinedCreateBehind(ctx context.Context, tx *sql.Tx, e *model.SyncEvent
 		return "", fmt.Errorf("event %s: check quarantined creations: %w", format.EventID(e.EventID), err)
 	}
 	return id, nil
+}
+
+// quarantinedCreate is a retained creation: its stored event id and raw event.
+type quarantinedCreate struct{ id, raw string }
+
+// quarantinedCreatesBehindEvent returns every creation that
+// QuarantinedCreateBehind chooses from, by event id (MTIX-112.17.16.54).
+func quarantinedCreatesBehindEvent(ctx context.Context, tx *sql.Tx, e *model.SyncEvent) ([]quarantinedCreate, error) {
+	args, err := createsBehindArgs(e)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT q.event_id, q.raw_event`+quarantinedCreatesBehind, args...)
+	if err != nil {
+		return nil, fmt.Errorf("event %s: list quarantined creations: %w", format.EventID(e.EventID), err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []quarantinedCreate
+	for rows.Next() {
+		var c quarantinedCreate
+		if err := rows.Scan(&c.id, &c.raw); err != nil {
+			return nil, fmt.Errorf("event %s: read quarantined creation: %w", format.EventID(e.EventID), err)
+		}
+		out = append(out, c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("event %s: list quarantined creations: %w", format.EventID(e.EventID), err)
+	}
+	return out, nil
 }
 
 // dependencyNumbers returns the numbers whose quarantined creation e depends

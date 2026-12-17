@@ -2849,14 +2849,17 @@ pull's position either, so later changes keep arriving.
   hub):
 
   ```bash
-  mtix sync quarantine list          # event id, node, op, attempts, first seen, last attempt, reason
+  mtix sync quarantine list          # event id, node, op, author, attempts, first seen, last attempt, reason
   mtix sync quarantine list --json   # the same, plus the Lamport clock, source and mtix version
   ```
 
   `reason` is why the event was first quarantined; `attempts` counts
   the failed tries; `source` (in `--json`) is `pull` (the regular fetch)
   or `sweep` (the late-event sweep), `push` (an own event held back) or
-  `relay` (a record relay ingest skipped; see below).
+  `relay` (a record relay ingest skipped; see below). `author` is who the
+  event says wrote it, with control and invisible characters escaped, or
+  `unknown` when it names none. Ask them first when a task has to be
+  repaired on the replica that made it.
 
   A publisher killed after it appended records but before its cursor moved resumes on restart with no operator action: it checks the records past its cursor against its journal, moves the cursor over them without republishing, and refuses with `RELAY_PEER_ID_CONFLICT` when the medium is behind the cursor, when the gap, in records, is over the lower of 4096 and the publish batch limit, when the records are not a contiguous run, or when their content is not its next journal events. A failure to read the journal or to verify the records is not a conflict: it is reported with its own cause and retries on the next tick (run `mtix sync doctor` if it persists). After a publisher crash or restart leaves a torn tail in a sealed segment, the reader applies every complete record once, never a partial one, and logs `reconciled torn seal` when the next segment of the same peer and publisher epoch resumes at or before the first missing record and its first record verifies. It then continues with no operator action. A torn tail the successor does not explain, and any damage inside a sealed segment, still stalls that peer with `RELAY_SEGMENT_CORRUPT` (it is never skipped).
 
@@ -2958,7 +2961,8 @@ pull's position either, so later changes keep arriving.
   whoever runs the hub, then run
   `mtix sync quarantine acknowledge --handle <handle> --reason <text>` on this replica (`<event-id>` also works for an ordinary id).
   Doctor's Fix names the event by its handle: the first 12 hex characters of the SHA-256 of the exact event id bytes, which `mtix sync quarantine list` also prints in a HANDLE column (`handle` and `event_id_sha256` in `--json`). The handle is always printable and typeable, even when the id holds NUL, invalid UTF-8 or shell metacharacters, so the printed command can be copied as it is: `mtix sync quarantine acknowledge --handle <handle> --reason '<your explanation>'`. Replace `<your explanation>` with why this event is safe to accept as unapplied; without `--reason` the command is refused. A handle may be shortened to 8 hex characters; one that matches more than one event is refused with the length that separates them. Use the positional `<event-id>` form only for an ordinary id. Then run doctor again after each acknowledgement. Use `mtix sync quarantine list --json` to report the original id to the operator; JSON keeps NUL and escapable bytes in the id exactly but shows invalid UTF-8 bytes as U+FFFD; `event_id_sha256` and the handle always name the exact stored bytes. A printed handle may be longer than 12 characters when two retained events share a shorter prefix.
-  Only invalid-node-id pull/sweep events, and the orphaned dependent events a clone quarantined, are eligible; push holds, unrelated
+  Only invalid-node-id pull/sweep events, the orphaned dependent events a clone quarantined, and pulled events that need a task
+  missing here (see "Pulled events whose task is missing here" below) are eligible; push holds, unrelated
   failures, malformed raw events and missing or blank reasons are refused.
   No terminal or hub connection is required. An immutable local receipt records
   the resolved author, required reason, UTC time and exact raw-event SHA256;
@@ -3028,18 +3032,52 @@ pull's position either, so later changes keep arriving.
   event`, and prints `N orphaned events quarantined`. An event about a task
   whose creation is itself quarantined (a delete, claim, update or link behind
   a child create whose parent is missing) is held the same way, with a reason
-  ending `held behind a quarantined creation`; the clone prints `held behind
+  containing `held behind a quarantined creation`; the clone prints `held behind
   a quarantined creation; it applies after the creation`, and the retry
   applies it after the creation, so a teammate's delete is not lost.
   A `link_dep` whose from or to task is missing from the hub log is
   quarantined as an orphan, with a reason ending `node not found` (its insert
   would fail a foreign key), so the clone completes as a pull does.
+  The clone then prints which task is missing, the link's own or its target.
   Every pull retries them, and one applies if its task's creation arrives.
-  `mtix sync doctor` names them (`N of them clone orphans`) and prints the
-  acknowledge command (also in `--json`); after reviewing them with `mtix
-  sync quarantine list --json`, accept each with `mtix sync quarantine
-  acknowledge --handle <handle> --reason <text>`. An interrupted clone
+  `mtix sync doctor` names them (`N of them clone orphans`). There are two
+  causes, and the clone cannot tell them apart: the hub renumbered the task
+  (see above), or the task was never sent, because the replica that made it
+  has no creation of it in its sync log. Work in this order. First run `mtix
+  sync push` on the replica that made the task and `mtix sync pull` in the
+  clone, and look again with `mtix sync quarantine list --json`: a creation
+  that was only late is applied then. For an event that is still there, take
+  the topmost missing task. When the event is a creation, that is the parent of
+  its task. When its reason contains `held behind a quarantined creation`, take
+  the creation the reason names by its event id: the missing task is the parent
+  of the task of that creation, which can be another task than the one of the
+  event. In both cases it is the parent above it if that one is missing too. A
+  task below it may have been sent, so do not start with that one. Have the number of the topmost missing
+  task looked up on that replica, and compare the title it has there with the
+  tasks in the clone. If that replica has no such task, or the clone has it
+  under another number, nothing is to be repaired. Only if that
+  replica has it and the clone still does not, its owner re-creates it there as
+  a new task, deletes the old one (doctor prints the commands) and runs `mtix
+  sync push`; then run `mtix sync pull` in the clone. Only after that, accept
+  each event with `mtix sync quarantine acknowledge --handle
+  <handle> --reason <text>`: the old event never applies to the new task. An interrupted clone
   resumed with `--resume` records each orphan once.
+- **Pulled events whose task is missing here.** A pull quarantines the same
+  events as a clone: an edit of a task that is not here, a creation whose
+  parent is not, a link with a missing end, and what waits behind such a
+  creation. The stored reason contains `not found`, `FOREIGN KEY constraint
+  failed` or `depends on a quarantined create`. Most often the task is only
+  late, and the event applies when it arrives. `mtix sync doctor` counts the
+  others (`N of them pulled events that need a task missing here`) and prints
+  the same steps as for a clone orphan, in the same order: push on the replica
+  that made the task and pull here, look up the topmost missing task, repair it
+  there only if it was never sent, pull again, and only then `mtix sync
+  quarantine acknowledge --handle <handle> --reason <text>`. An event that is
+  refused for anything else as well (a payload mtix cannot read, a uid or number
+  another task holds, a clock over `sync.max_lamport_jump`) is not counted and
+  cannot be acknowledged, although its task is missing too. The
+  acknowledgement does not stop the retry: if the task arrives later, the next
+  pull applies the event.
 - **Clone refuses other failing events.** For every other failure `mtix sync clone` has no quarantine: it
   runs the same checks on every hub event before it writes anything, and
   refuses the whole clone, naming the event and the reason, when any
@@ -3144,7 +3182,8 @@ refuse it.
     `--json`): read the task with `mtix show <id> --json`, make it again
     as a new task with `mtix create "<its title>" --under <parent>
     --description ... --prompt ... --acceptance ...` (then its child
-    tasks under the new task, and its comments with `mtix comment`), then
+    tasks under the new task, its comments with `mtix comment`, and its
+    links to and from other tasks, if it has any, with `mtix dep add`), then
     run `mtix delete <id> --cascade`. Push sends the new task like any
     other.
 

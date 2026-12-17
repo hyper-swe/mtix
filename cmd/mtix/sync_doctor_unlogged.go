@@ -134,6 +134,13 @@ func groupUnlogged(ids []string, states unloggedHoldStates) unloggedGroups {
 // comments, then delete it with its subtree. The held events stay as a
 // record; once the task is deleted the check passes.
 func unloggedFix(s sqlite.UnloggedSubject) string {
+	return unloggedRoute(s) + "; the held events stay as a record and are never sent"
+}
+
+// unloggedRoute is the commands of unloggedFix, without what becomes of the
+// held events: the quarantine check of a clone prints them too, for events the
+// hub already has (MTIX-112.17.16.30).
+func unloggedRoute(s sqlite.UnloggedSubject) string {
 	task := oneLine(s.NodeID)
 	under := ""
 	if s.ParentID != "" {
@@ -141,6 +148,7 @@ func unloggedFix(s sqlite.UnloggedSubject) string {
 	}
 	return fmt.Sprintf("for %s: run mtix show %s --json to read its fields, re-create it as a new task with "+
 		"mtix create \"<its title>\"%s --description ... --prompt ... --acceptance ... (then its child tasks under "+
-		"the new task the same way, and its comments with mtix comment), then run mtix delete %s --cascade; "+
-		"the held events stay as a record and are never sent", task, task, under, task)
+		"the new task the same way, its comments with mtix comment, and its links to and from other tasks, if it "+
+		"has any, with mtix dep add), then run mtix delete %s --cascade",
+		task, task, under, task)
 }

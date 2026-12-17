@@ -294,6 +294,7 @@ func newSyncService(clock func() time.Time, options syncServiceOptions) *service
 	svc.SetBinaryVersion(version)
 	svc.SetHubEvidenceSource(collectHubEvidence) // MTIX-107.31.7, MTIX-107.31.8
 	svc.SetHistoryExportSource(app.configSvc.HistoryExport)
+	svc.SetMaxLamportJumpSource(app.configSvc.MaxLamportJump) // MTIX-112.17.16.54
 	svc.SetJSONNotices(app.jsonOutput)
 	return svc
 }

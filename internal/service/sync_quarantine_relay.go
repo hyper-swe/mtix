@@ -67,7 +67,7 @@ func relayQuarantinedEvent(r sqlite.RelayQuarantineRow, handle, key string) Quar
 	sum := sha256.Sum256(r.Payload)
 	return QuarantinedEvent{
 		EventID: r.EventID, Handle: handle, EventIDSHA256: QuarantineHandleFull(key),
-		NodeID: r.NodeID, OpType: r.OpType, LamportClock: r.Lamport,
+		NodeID: r.NodeID, OpType: r.OpType, Author: quarantineAuthor(r.Payload), LamportClock: r.Lamport,
 		Source: QuarantineSourceRelay, Reason: r.Reason, Attempts: r.Attempts,
 		FirstSeen: r.FirstSeen, LastAttempt: r.LastSeen,
 		Relay: &RelayQuarantined{

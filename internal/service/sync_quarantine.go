@@ -5,8 +5,11 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"strings"
 
+	"github.com/hyper-swe/mtix/internal/format"
 	"github.com/hyper-swe/mtix/internal/store/sqlite"
 )
 
@@ -21,13 +24,15 @@ const quarantineListPage = sqlite.QuarantineAcknowledgementPageSize
 // carries the event's id, node, op and Lamport clock (read from the raw
 // event), the pass that first quarantined it, why, how many attempts
 // failed, when it was first seen and last attempted, and the version of
-// mtix that first quarantined it.
+// mtix that first quarantined it. Author is who wrote the event, for display:
+// see quarantineAuthor.
 type QuarantinedEvent struct {
 	EventID         string                     `json:"event_id"`
 	Handle          string                     `json:"handle"`
 	EventIDSHA256   string                     `json:"event_id_sha256"`
 	NodeID          string                     `json:"node_id"`
 	OpType          string                     `json:"op_type"`
+	Author          string                     `json:"author"`
 	LamportClock    int64                      `json:"lamport_clock"`
 	Source          string                     `json:"source"`
 	Reason          string                     `json:"reason"`
@@ -38,6 +43,23 @@ type QuarantinedEvent struct {
 	Acknowledgement *QuarantineAcknowledgement `json:"acknowledgement,omitempty"`
 	// Relay is set on a row with source "relay" (MTIX-268).
 	Relay *RelayQuarantined `json:"relay,omitempty"`
+}
+
+// unknownAuthor is shown for an event that names no readable author.
+const unknownAuthor = "unknown"
+
+// quarantineAuthor returns who wrote the retained event raw, for display
+// (MTIX-112.17.16.55). The author is foreign input no check may have passed, so
+// format.SafeText escapes what could act on a terminal. It is no proof of who
+// wrote the event.
+func quarantineAuthor(raw []byte) string {
+	var e struct {
+		AuthorID string `json:"author_id"`
+	}
+	if json.Unmarshal(raw, &e) != nil || strings.TrimSpace(e.AuthorID) == "" {
+		return unknownAuthor
+	}
+	return format.SafeText(e.AuthorID)
 }
 
 // ListQuarantined returns every quarantined event, held push events
@@ -90,7 +112,7 @@ func (s *SyncService) listQuarantined(ctx context.Context, handleBase int) ([]Qu
 			}
 			out = append(out, QuarantinedEvent{
 				EventID: q.EventID, EventIDSHA256: QuarantineHandleFull(q.EventID),
-				NodeID: q.NodeID, OpType: q.OpType, LamportClock: q.Lamport,
+				NodeID: q.NodeID, OpType: q.OpType, Author: quarantineAuthor([]byte(q.RawEvent)), LamportClock: q.Lamport,
 				Source: q.Source, Reason: q.Reason, Attempts: q.Attempts,
 				FirstSeen: q.FirstSeen, LastAttempt: q.LastAttempt, CLIVersion: q.CLIVersion,
 				Acknowledgement: receipt,

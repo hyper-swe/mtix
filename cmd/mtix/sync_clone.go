@@ -272,7 +272,7 @@ func applyBatchReport(ctx context.Context, in pullIngest, store *sqlite.Store, e
 				return err
 			}
 			if kind != holdNone {
-				orphans = append(orphans, cloneHeld{event: e, behind: kind == holdBehind})
+				orphans = append(orphans, cloneHeld{event: e, kind: kind})
 			}
 		}
 		return nil

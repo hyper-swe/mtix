@@ -21,8 +21,18 @@ import (
 // maxQuarantineAcknowledgementReasonBytes bounds immutable operator input (MTIX-187.2).
 const maxQuarantineAcknowledgementReasonBytes = 500
 
-// AcknowledgeQuarantine accepts one invalid-node-id pull/sweep, or one orphaned dependent the clone quarantined (MTIX-95.37.1), as unapplied on
-// this replica. It preserves the raw quarantine, retries and every sync clock
+// errNotRefusedForNodeID is the refusal of a retained event that is valid and
+// not one the clone marked: only the state of the store can still make it
+// eligible (QuarantineAcknowledgeable).
+var errNotRefusedForNodeID = fmt.Errorf("retained event is not refused for an invalid node id: %w", model.ErrInvalidInput)
+
+// SetMaxLamportJumpSource wires the reader of sync.max_lamport_jump, so the
+// acknowledgement judges an event's clock by the bound a pull uses
+// (MTIX-112.17.16.54).
+func (s *SyncService) SetMaxLamportJumpSource(read func() int64) { s.maxLamportJump = read }
+
+// AcknowledgeQuarantine accepts one invalid-node-id pull/sweep, one orphaned dependent the clone quarantined (MTIX-95.37.1), or one pulled event
+// that needs a task missing here (MTIX-112.17.16.54), as unapplied on this replica. It preserves the raw quarantine, retries and every sync clock
 // and reports valid repeats without replacing the first receipt (MTIX-187.2).
 func (s *SyncService) AcknowledgeQuarantine(ctx context.Context, eventID, actor, reason string) (QuarantineAcknowledgementResult, error) {
 	var empty QuarantineAcknowledgementResult
@@ -39,7 +49,11 @@ func (s *SyncService) AcknowledgeQuarantine(ctx context.Context, eventID, actor,
 	if err != nil {
 		return empty, fmt.Errorf("read acknowledgement candidate: %w", err)
 	}
-	if err = validateQuarantineAcknowledgement(q); err != nil {
+	maxJump := validator.DefaultMaxLamportJump
+	if s.maxLamportJump != nil {
+		maxJump = s.maxLamportJump()
+	}
+	if err = checkAcknowledgeable(ctx, s.store, q, maxJump); err != nil {
 		return empty, fmt.Errorf("validate acknowledgement candidate: %w", err)
 	}
 	sum := sha256.Sum256([]byte(q.RawEvent))
@@ -78,14 +92,68 @@ func validateQuarantineAcknowledgement(q sqlite.QuarantinedEvent) error {
 	if ingestErr == nil && strings.HasPrefix(q.Reason, sqlite.CloneOrphanReason) {
 		return nil
 	}
+	if ingestErr == nil {
+		return errNotRefusedForNodeID
+	}
 	if !errors.Is(ingestErr, validator.ErrInvalidNodeID) {
 		return fmt.Errorf("retained event is not refused for an invalid node id: %w", model.ErrInvalidInput)
 	}
 	return nil
 }
 
-// QuarantineAcknowledgementEligible reports the same raw-event eligibility the
-// acknowledgement command enforces. It does not grant a receipt or write data.
+// checkAcknowledgeable is the whole eligibility rule: what the retained event
+// alone decides (validateQuarantineAcknowledgement), and for a valid event the
+// clone did not mark, whether a task it needs is missing here and nothing else
+// refuses it (MTIX-112.17.16.54).
+func checkAcknowledgeable(ctx context.Context, st *sqlite.Store, q sqlite.QuarantinedEvent, maxJump int64) error {
+	refused := validateQuarantineAcknowledgement(q)
+	if !errors.Is(refused, errNotRefusedForNodeID) {
+		return refused
+	}
+	orphan, err := PulledEventNeedsMissingTask(ctx, st, q, maxJump)
+	if err != nil {
+		return err
+	}
+	if !orphan {
+		return fmt.Errorf("retained event does not wait for a task missing here alone: %w", refused)
+	}
+	return nil
+}
+
+// PulledEventNeedsMissingTask reports whether the pulled event q stays
+// unapplied here only because a task it needs is missing (MTIX-112.17.16.54).
+// The checks a pull makes before the apply, the clock bound maxJump and then
+// the envelope, are made again, so an event one of them refuses is no such
+// event, whether its task is here or not.
+func PulledEventNeedsMissingTask(ctx context.Context, st *sqlite.Store, q sqlite.QuarantinedEvent, maxJump int64) (bool, error) {
+	orphan, err := st.QuarantinedPullOrphan(ctx, q, func(e *model.SyncEvent, localLamport int64) error {
+		if err := validator.CheckIngestClock(e.LamportClock, localLamport, maxJump); err != nil {
+			return err
+		}
+		return validator.ValidateIngest(e, time.Time{}, nil)
+	})
+	if err != nil {
+		return false, fmt.Errorf("check for a missing task: %w", err)
+	}
+	return orphan, nil
+}
+
+// QuarantineAcknowledgeable reports whether the acknowledgement command accepts
+// q now, by the same rule (MTIX-112.17.16.54). err is a failure reading the
+// store, never a refusal. It does not grant a receipt or write data.
+func QuarantineAcknowledgeable(ctx context.Context, st *sqlite.Store, q sqlite.QuarantinedEvent, maxJump int64) (bool, error) {
+	if QuarantineAcknowledgementEligible(q) {
+		return true, nil
+	}
+	if !errors.Is(validateQuarantineAcknowledgement(q), errNotRefusedForNodeID) {
+		return false, nil
+	}
+	return PulledEventNeedsMissingTask(ctx, st, q, maxJump)
+}
+
+// QuarantineAcknowledgementEligible reports the part of the eligibility the
+// retained event alone decides; QuarantineAcknowledgeable adds the part the
+// store decides. It does not grant a receipt or write data.
 func QuarantineAcknowledgementEligible(q sqlite.QuarantinedEvent) bool {
 	return validateQuarantineAcknowledgement(q) == nil
 }

@@ -33,6 +33,13 @@ func appendQuarantineCheck(ctx context.Context, r DoctorReport, st *sqlite.Store
 			check.Detail += "; " + err.Error()
 		} else {
 			check.Fix = fix
+			switch {
+			case fix == "":
+			case strings.Contains(detail, pulledOrphanCount):
+				check.Fix = pulledOrphanFirst + fix
+			case strings.Contains(detail, cloneOrphanAction()):
+				check.Fix = cloneOrphanFirst + fix
+			}
 		}
 	}
 	// MTIX-268: records relay ingest skipped get their own row beside this one.
@@ -82,22 +89,92 @@ func quarantineFailureDetail(ctx context.Context, st *sqlite.Store, counts sqlit
 		return false, detail + " (" + err.Error() + ")"
 	}
 	if orphans > 0 {
-		detail += fmt.Sprintf(" (%d of them clone orphans)", orphans) + cloneOrphanAction
+		detail += fmt.Sprintf(" (%d of them clone orphans)", orphans) + cloneOrphanAction()
+	}
+	pulled, err := countPulledOrphans(ctx, st)
+	if err != nil {
+		return false, detail + " (" + err.Error() + ")"
+	}
+	if pulled > 0 {
+		detail += fmt.Sprintf(" (%d %s)", pulled, pulledOrphanCount)
+		if orphans > 0 {
+			detail += pulledLikeCloneAction
+		} else {
+			detail += pulledOrphanAction()
+		}
 	}
 	return false, detail
 }
 
+// pulledOrphanCount names, after their number, the pulled events that need a
+// task missing here and that no clone marked (MTIX-112.17.16.54).
+const pulledOrphanCount = "of them pulled events that need a task missing here"
+
+// pulledOrphanFirst starts the fix of a quarantine that holds such events: the
+// acknowledgement comes last, as for a clone orphan.
+const pulledOrphanFirst = "for an event that needs a task missing here, only after the replica that made the task was checked and, if needed, " +
+	"repaired (see the detail): "
+
+// pulledLikeCloneAction points the pulled events to the steps already printed
+// for the clone orphans.
+const pulledLikeCloneAction = ": take the same steps for them as for a clone orphan; such a reason contains 'not found', " +
+	"'FOREIGN KEY constraint failed' or 'depends on a quarantined create'"
+
+// pulledOrphanAction is the doctor's next step for pulled events that need a
+// task missing here (MTIX-112.17.16.54). The causes and the steps are those of
+// a clone orphan (cloneOrphanAction); only the reasons read differently.
+func pulledOrphanAction() string {
+	return ". For a reason that contains 'not found', 'FOREIGN KEY constraint failed' or 'depends on a quarantined create':" +
+		" the hub holds an event that needs a task" + orphanSteps("this replica", "depends on a quarantined create")
+}
+
+// cloneOrphanFirst starts the fix of a quarantine that holds clone orphans: the
+// acknowledgement comes last (MTIX-112.17.16.30).
+const cloneOrphanFirst = "for a clone orphan, only after the replica that made the task was checked and, if needed, " +
+	"repaired (see the detail): "
+
 // cloneOrphanAction is the doctor's next step for events 'mtix sync clone'
-// quarantined with the reason 'clone origin: orphaned dependent event' (node not found, or held
-// behind a quarantined creation) (MTIX-95.37.1): the hub holds events for a task this clone never
-// created, such as the claim or child create a client before 0.5.4 pushed
-// under a number the hub had renumbered. Retrying cannot apply them while the
-// task is absent; pull retries them and applies one if its create arrives.
-const cloneOrphanAction = ". For a reason starting 'clone origin: orphaned dependent event': the hub holds an event for a task that" +
-	" does not exist in this clone, usually left by a client before 0.5.4 under a number the hub renumbered, and the work is under" +
-	" the renumbered id. Compare with 'mtix sync quarantine list --json', then accept each as unapplied with" +
-	" 'mtix sync quarantine acknowledge --handle <handle> --reason <why>' (the fix field prints it); it stays retained, and" +
-	" a later pull still applies it if its task appears"
+// quarantined with the reason 'clone origin: orphaned dependent event' (node
+// not found, or held behind a quarantined creation) (MTIX-95.37.1): the hub
+// holds an event that needs a task this clone never created. Either a client
+// before 0.5.4 pushed it under a number the hub had renumbered, or the task was
+// never sent, because the replica that made it has no creation of it in its
+// sync log (MTIX-112.17.16.30). The event does not say which: both leave a
+// number, and perhaps a uid, that nothing here has. A missing task is also no
+// proof that it was never sent: its creation may be late, or be quarantined here
+// itself because its parent is the task that was never sent. The route deletes
+// the old task, so the text has the operator push and pull first, then take the
+// topmost missing task, and only then gives its owner the commands push prints
+// there (unloggedRoute). The old event can never carry the re-created task,
+// which has a new uid, so it is acknowledged, last. Retrying cannot apply it
+// while the task is absent; pull applies it if the creation arrives.
+func cloneOrphanAction() string {
+	return ". For a reason starting 'clone origin: orphaned dependent event': the hub holds an event that needs a task" +
+		orphanSteps("this clone", "held behind a quarantined creation")
+}
+
+// orphanSteps is the part of the next step that a clone and a pull share
+// (MTIX-112.17.16.54): the causes, then the steps in their fixed order. here
+// names this replica; behind is the text of the stored reason of an event that
+// waits for a quarantined creation.
+func orphanSteps(here, behind string) string {
+	route := unloggedRoute(sqlite.UnloggedSubject{NodeID: "<task>", ParentID: "<its parent, if it has one>"})
+	return " " + here + " does not have (its own task, its parent or, for a link, its target). There are two causes, and " + here +
+		" cannot tell them apart: a client before 0.5.4 pushed the event under a number the hub renumbered, or the task was" +
+		" never sent because the replica that made it has no creation of it in its sync log. First run mtix sync push on the" +
+		" replica that made the task and mtix sync pull here, and look again with 'mtix sync quarantine list --json': a creation" +
+		" that was only late is applied then. For an event that is still there, take the topmost missing task: when the event is" +
+		" a creation, that is the parent of its task; when its reason contains '" + behind + "', take the" +
+		" creation the reason names by its event id: the missing task is the parent of the task of that creation, which can be" +
+		" another task than the one of the event; in both cases it is the parent above it if that one is missing too;" +
+		" a task below it may have been sent, so do not start with that one." +
+		" Have the number of the topmost missing task looked up on that replica, and compare the title it has there with the" +
+		" tasks here. If that replica has no such task, or " + here + " has it under another number, nothing is to be repaired." +
+		" Only if that replica has it and " + here + " still does not: on that replica, " + route +
+		"; then run mtix sync push there and mtix sync pull here. Only after that, accept each event as unapplied here with" +
+		" 'mtix sync quarantine acknowledge --handle <handle> --reason <why>' (the fix field prints it); it stays retained, and" +
+		" a later pull still applies it if its task appears"
+}
 
 // heldUIDAction is the doctor's next step for a pulled create quarantined
 // with the reason 'uid "<u>" is held by local task <id>' (MTIX-95.31.8).

@@ -61,7 +61,10 @@ type SyncService struct {
 	// compares the imported file's last writer with it (MTIX-95.31.19.9).
 	binaryVersion string
 	historyExport func() bool // history.export reader; nil = off
-	jsonNotices   bool        // the older-writer warning is one JSON line (--json)
+	// maxLamportJump reads sync.max_lamport_jump, the clock bound of a pull;
+	// nil means the default (MTIX-112.17.16.54).
+	maxLamportJump func() int64
+	jsonNotices    bool // the older-writer warning is one JSON line (--json)
 	// hubEvidence reports the local hub or relay evidence the command layer
 	// holds (a configured relay or hub); nil means none (MTIX-107.31.7).
 	hubEvidence func() (HubEvidence, error)

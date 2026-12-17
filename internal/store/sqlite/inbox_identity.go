@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/hyper-swe/mtix/internal/model"
 )
 
 // Arrival time, display number and adopted UID are replica bookkeeping.
@@ -16,9 +18,38 @@ func sameInboxContent(a, b inboxJournalEvent) bool {
 	if a.EventID != b.EventID || a.Author != b.Author {
 		return false
 	}
+	if a.Payload == b.Payload {
+		return json.Valid([]byte(a.Payload))
+	}
 	left, leftErr := canonicalInboxPayload(a.Payload)
 	right, rightErr := canonicalInboxPayload(b.Payload)
-	return leftErr == nil && rightErr == nil && bytes.Equal(left, right)
+	return leftErr == nil && rightErr == nil && bytes.Equal(left, right) && equivalentInboxDecision(a, b)
+}
+
+// JSON object equality can collapse an invalid surrogate into U+FFFD, or
+// discard an oversized shadowed member. Require the same A1 ingest digest.
+func equivalentInboxDecision(a, b inboxJournalEvent) bool {
+	left, ok := a.decisionMember()
+	right, other := b.decisionMember()
+	if !ok || !other {
+		return ok == other
+	}
+	if bytes.Equal(left, right) {
+		return true
+	}
+	first, leftErr := model.DecodeDecision(left, a.Author, false)
+	second, rightErr := model.DecodeDecision(right, b.Author, false)
+	return (leftErr == nil) == (rightErr == nil) && first.PayloadSHA256 != "" && first.PayloadSHA256 == second.PayloadSHA256
+}
+
+// decisionMember follows the projector's case-sensitive envelope lookup.
+func (e inboxJournalEvent) decisionMember() (json.RawMessage, bool) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(e.Payload), &fields); err != nil {
+		return nil, false
+	}
+	raw, ok := fields["decision"]
+	return raw, ok
 }
 
 func retainedInboxIDs(j *InboxJournal) (string, error) {

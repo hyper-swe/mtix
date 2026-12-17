@@ -270,10 +270,8 @@ func discardUnsharedEvents(ctx context.Context, tx *sql.Tx, data *ExportData, as
 		}
 		// The pending events of the dropped task, and of the links to it:
 		// first the held copies, then the events themselves.
-		for _, stmt := range []string{deleteHeldCopiesOfDropped, deleteEventsOfDropped} {
-			if _, err := tx.ExecContext(ctx, stmt, l.id, retained); err != nil {
-				return fmt.Errorf("discard the unshared events of %s: %w", l.id, err)
-			}
+		if err := deleteDroppedJournal(ctx, tx, l.id, retained); err != nil {
+			return fmt.Errorf("discard the unshared events of %s: %w", l.id, err)
 		}
 	}
 	if len(dropped) == 0 {
@@ -282,6 +280,27 @@ func discardUnsharedEvents(ctx context.Context, tx *sql.Tx, data *ExportData, as
 	// MTIX-112.2: the freed seqs are reused by the next events; no ack or
 	// cursor may outlive the events it covered.
 	return trimReplaceBookkeepingToJournal(ctx, tx)
+}
+
+// deleteDroppedJournal invalidates the decision index only for actual journal deletions.
+func deleteDroppedJournal(ctx context.Context, tx *sql.Tx, nodeID, retained string) error {
+	// Remove push holds while the referenced journal rows can still be matched.
+	if _, err := tx.ExecContext(ctx, deleteHeldCopiesOfDropped, nodeID, retained); err != nil {
+		return fmt.Errorf("remove held copies: %w", err)
+	}
+	// Remove pending journal rows, including links to the dropped task.
+	result, err := tx.ExecContext(ctx, deleteEventsOfDropped, nodeID, retained)
+	if err != nil {
+		return fmt.Errorf("delete journal events: %w", err)
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("count deleted journal events: %w", err)
+	}
+	if count != 0 {
+		return invalidateDecisionProjection(ctx, tx)
+	}
+	return nil
 }
 
 // droppedEventIDs selects the ids of the pending events of the node bound as

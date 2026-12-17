@@ -12,7 +12,9 @@ import (
 	"sync/atomic"
 )
 
-const decisionProjectorVersion = 1
+// Version 2 installs journal rewrite tracking. Rebuild version 1 projections
+// once since changes made before those triggers existed left no witness.
+const decisionProjectorVersion = 2
 
 // DecisionTransports reports the live configuration, including transports
 // that have not delivered their first event yet.
@@ -171,7 +173,9 @@ func (s *Store) rebuildDecisions(ctx context.Context, tx *sql.Tx) error {
 	-- Clear the event identity map.
 	DELETE FROM decision_events;
 	-- Restart the scan and record the new projector version.
-	UPDATE decision_index_meta SET watermark_rowid=0,watermark_event_id=NULL,projector_version=?,rebuilt_at=? WHERE id=1`, decisionProjectorVersion, decisionTime(s.storeClock()()))
+	INSERT INTO decision_index_meta(id,watermark_rowid,projector_version,rebuilt_at) VALUES(1,0,?,?)
+	ON CONFLICT(id) DO UPDATE SET watermark_rowid=0,watermark_event_id=NULL,
+	projector_version=excluded.projector_version,rebuilt_at=excluded.rebuilt_at`, decisionProjectorVersion, decisionTime(s.storeClock()()))
 	if err != nil {
 		return fmt.Errorf("reset decision projection: %w", err)
 	}
@@ -190,7 +194,8 @@ func (s *Store) ReindexDecisions(ctx context.Context) error {
 func (s *Store) DecisionTicket(ctx context.Context, id string) (uid, path string, rebuilding bool, err error) {
 	rebuilding = s.decisions.rebuilding.Load()
 	// Resolve mutable identity by the immutable request event ID.
-	err = s.readDB.QueryRowContext(ctx, `SELECT COALESCE(e.uid,''),e.node_id FROM decision_index i JOIN sync_events e ON e.event_id=i.decision_id WHERE i.decision_id=?`, id).Scan(&uid, &path)
+	err = s.readDB.QueryRowContext(ctx, `SELECT coalesce(e.uid,''),e.node_id
+		FROM decision_index i JOIN sync_events e ON e.event_id=i.decision_id WHERE i.decision_id=?`, id).Scan(&uid, &path)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) && s.decisionSchemaMissing(ctx) {
 		err = sql.ErrNoRows
 	}

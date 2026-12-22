@@ -1,0 +1,28 @@
+DECISION d-7f3a91c2
+
+  Status    OPEN
+  Asked by  agent-a (agent, declared)
+  Asked     2026-12-09T13:45:00Z (2h15m ago)
+  Answer by founder (user answer required)
+  Ticket    MTIX-219.38
+  Deadline  2026-12-10T09:00:00Z (in 17h0m)
+
+QUESTION
+  Which storage engine should the new sync hub use for the audit log? The choice
+  is hard to reverse once data is written.
+
+CONTEXT
+  The audit log grows by about 2 GB a day.
+  Retention is 7 years.
+
+OPTIONS (1)
+
+  1. Use the existing Postgres hub
+     id: pg
+     If chosen: No new infrastructure, but the audit table competes with live
+     traffic for IO.
+
+LINKS
+  - adr (required): https://example.com/adr/8
+
+To answer: mtix decisions answer d-7f3a91c2 --option <option id>

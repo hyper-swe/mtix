@@ -352,6 +352,39 @@ A decision is a question you ask a person (or another agent) and wait on. It is 
 
 - Ask: `mtix decisions raise <ticket> --to <id> --question "..." --option id="label|consequence" ...` (`id!=` makes a note required; `--input id=type[:required]`; `--recommend`, `--link`, `--deadline`, `--answerable-by user|any`). Raising again with the same `--key` replaces the earlier card. Pass `--requires-outcome=false` only for a question with no follow-up: that card never reaches `applied`.
 - Wait: the answer arrives with `mtix inbox`. `mtix decisions show <id> --json` is the exact card (state, `answers`, flags, timeline). `list --json` is the envelope `items`, `next_cursor`, `now`, `synced_at`, `viewer`, `legacy`.
+- Show a person the card: `mtix decisions show <id>` without `--json` prints the question, the context and each option as its own block, and ends an open decision with the command that answers it (any other state is named instead). It wraps to the terminal (40 to 120 columns; 80 when piped) and uses color only on a terminal, never with `NO_COLOR` or `TERM=dumb`. Parse `--json`, never this text.
+- Keep the card short: nothing is cut, so a card over about 40 lines scrolls off one screen. Give a brief `--context` and one-sentence option descriptions. A card looks like this:
+
+  ```text
+  DECISION d-7f3a91c2
+
+    Status    OPEN
+    Asked by  agent-a (agent, declared)
+    Asked     2026-12-09T13:45:00Z (2h15m ago)
+    Answer by founder (user answer required)
+    Ticket    MTIX-188
+    Deadline  2026-12-10T09:00:00Z (in 17h0m)
+
+  QUESTION
+    Drop the legacy relay format in 0.7.0?
+
+  OPTIONS (2)
+
+    1. Remove the reader
+       id: drop
+       If chosen: Old relays stop syncing
+
+    2. Keep the reader
+       ** RECOMMENDED **
+       id: keep
+       If chosen: One more release of dual code
+
+  RECOMMENDATION
+    Option 2, Keep the reader. Two boards still use it
+
+  To answer: mtix decisions answer d-7f3a91c2 --option <option id>
+  ```
+
 - Close the loop (asker only): `mtix decisions outcome <id> --applied [--receipt-ledger ...]` or `--refused --text "why"`; `--resolve-conflict <answer-id>` applies one of conflicting answers. `mtix decisions withdraw <id> --reason-code <code>` retracts a card.
 - Answer (addressee or a listed answerer, never the asker): `mtix decisions answer <full short id> --option <id> [--input-value ...] [--note ...]`. Use the complete short or event id. A person needs terminal input, output and error streams and no agent-session marker. Check the question, asker, option, input, note and opened links, then enter `y` or `yes` and press Return. If the request changes, check it again. As an agent you cannot answer a `user` decision: no flag changes that. `--yes` sends an agent answer and works only when the card is `answerable_by: any`. Never type `y` for a person; tell your operator to run the command.
 - Reusing `--request-key` on the same answer command returns the first result even if the values differ. Check the stored event; use a new key for a new answer. With `--json`, a refusal leaves stdout empty and writes a cleaned error to stderr with exit code 1 (3 for disk full, 4 for database corruption).

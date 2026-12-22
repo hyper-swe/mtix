@@ -845,6 +845,10 @@ The request is a comment on the ticket, addressed to --to, so it lands in that
 agent's or person's inbox. The answer arrives in YOUR inbox. mtix fills in the
 ticket chain itself; you never supply it.
 
+Keep the card short. It is printed in full for the person answering, so a card
+over about 40 lines scrolls off one screen: give a brief context and one-sentence
+option descriptions.
+
   --option id="label|consequence"   an option (repeat). A trailing ! on the id
                                     (id!="...") makes a note required.
   --input id=type[:required]        the option takes input of this type
@@ -935,6 +939,11 @@ Show one decision: question, who asked and who may answer, options, links,
 answers, outcome and presentation flags. <id> is a short id (d-7f3a91c2), a
 unique prefix of it, or the full event id; an ambiguous prefix lists the
 candidates. --json prints the mtix.decision/1 card with the full timeline.
+
+Without --json the card prints in full, wrapped to the terminal (40 to 120
+columns; 80 when output is not a terminal). Nothing is cut, so a card over about
+40 lines scrolls off one screen. An open decision ends with the command that
+answers it.
 ---
 
 ## withdraw

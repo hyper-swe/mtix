@@ -1155,6 +1155,40 @@ Identity is `--as <id>`, else `MTIX_AUTHOR_ID`, else the `author_id` config key.
 
 `show` accepts the short id, a unique prefix of it, or the full event id. An ambiguous prefix is an error that lists the candidates. `show --json` is the `mtix.decision/1` card, including `answers` (id, option, input value, note, decider, channel, time and status `pinned`, `agreeing`, `conflicting` or `refused`), `flags`, `view_flags` and the timeline.
 
+Without `--json`, `show` prints a card for a person: a header block, then the sections QUESTION, CONTEXT, OPTIONS, LINKS, FLAGS, ANSWERS, OUTCOME, WITHDRAWN and RECOMMENDATION, each only when it has content (QUESTION always prints, and OPTIONS unless the request cannot be read). An option block has its number and label, its id, what happens if it is chosen, and whether it takes an input value or needs a note. The last line of an open decision is the command that answers it; for any other state it names the state.
+
+```text
+DECISION d-7f3a91c2
+
+  Status    OPEN
+  Asked by  agent-a (agent, declared)
+  Asked     2026-12-09T13:45:00Z (2h15m ago)
+  Answer by founder (user answer required)
+  Ticket    MTIX-188
+  Deadline  2026-12-10T09:00:00Z (in 17h0m)
+
+QUESTION
+  Drop the legacy relay format in 0.7.0?
+
+OPTIONS (2)
+
+  1. Remove the reader
+     id: drop
+     If chosen: Old relays stop syncing
+
+  2. Keep the reader
+     ** RECOMMENDED **
+     id: keep
+     If chosen: One more release of dual code
+
+RECOMMENDATION
+  Option 2, Keep the reader. Two boards still use it
+
+To answer: mtix decisions answer d-7f3a91c2 --option <option id>
+```
+
+Text wraps to the terminal, at least 40 and at most 120 columns, or to 80 columns when output is not a terminal. In context and option descriptions, the card converts tabs to spaces and trims leading blank lines and trailing whitespace. It keeps internal blank lines and spaces between words except at a line break. Lines that fit keep their indentation. On wrapped lines the card reduces indentation only when needed to leave 10 columns for text. Links, words made of narrow characters and words joined by nonbreaking spaces stay together even if they exceed the width. Long text in wide scripts such as Hangul can wrap between characters. An aligned table in the context must fit the width, or its columns are lost. Color is used only on a terminal, and not when `NO_COLOR` is set (to any value) or `TERM` is `dumb`. On Windows the card has no color in this release. Nothing is cut, so a card over about 40 lines scrolls off one screen: when you raise a decision, give a brief context and one-sentence option descriptions.
+
 ### Answering
 
 `answer` needs the full short id or full event id (a prefix is refused). Only the addressee or a listed answerer may answer, never the asker. With stdin, stdout and stderr on terminals and no agent-session marker you are asked `Send answer as <you> (user, cli-tty, declared)? [y/N]`; the prompt repeats the short id, the question and the asker, then shows the option, input value, note and opened links. Type `y` or `yes` and press Return. If the request has changed, review it again. That is a person's answer and records declared evidence: ancestor process names, the terminal session id and the markers that were unset. Anywhere else the answer is refused with a stable error code: no flag turns a non-terminal answer into a person's answer. `--yes` sends an agent answer without a prompt and works only when the decision is `answerable_by: any`. Options: `--option`, `--input-value`, `--note`, `--opened-link <n>` and `--request-key`. Repeating the same answer is idempotent. Reusing your answer request key on this card returns the first result even when the values differ. Text output identifies the stored answer. Use a new key for a new answer; while the card is answered a different answer from you gets `CONFLICT`.

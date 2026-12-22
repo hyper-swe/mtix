@@ -227,7 +227,12 @@ func newDecisionsShowCmd() *cobra.Command {
 		Long: `Show one decision: question, who asked and who may answer, options, links,
 answers, outcome and presentation flags. <id> is a short id (d-7f3a91c2), a
 unique prefix of it, or the full event id; an ambiguous prefix lists the
-candidates. --json prints the mtix.decision/1 card with the full timeline.`,
+candidates. --json prints the mtix.decision/1 card with the full timeline.
+
+Without --json the card prints in full, wrapped to the terminal (40 to 120
+columns; 80 when output is not a terminal). Nothing is cut, so a card over about
+40 lines scrolls off one screen. An open decision ends with the command that
+answers it.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			r, err := newDecisionRun(cmd)
@@ -238,7 +243,7 @@ candidates. --json prints the mtix.decision/1 card with the full timeline.`,
 			if err != nil {
 				return err
 			}
-			return r.emit(cardJSON(v), func(w io.Writer) { showText(w, v, r.env.now()) })
+			return r.emit(cardJSON(v), func(w io.Writer) { showText(w, v, r.env.now(), r.env.style()) })
 		},
 	}
 }

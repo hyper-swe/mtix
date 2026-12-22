@@ -38,6 +38,10 @@ The request is a comment on the ticket, addressed to --to, so it lands in that
 agent's or person's inbox. The answer arrives in YOUR inbox. mtix fills in the
 ticket chain itself; you never supply it.
 
+Keep the card short. It is printed in full for the person answering, so a card
+over about 40 lines scrolls off one screen: give a brief context and one-sentence
+option descriptions.
+
   --option id="label|consequence"   an option (repeat). A trailing ! on the id
                                     (id!="...") makes a note required.
   --input id=type[:required]        the option takes input of this type

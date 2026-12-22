@@ -27,6 +27,7 @@ type decisionEnv struct {
 	ancestors  func() []string
 	ttySession func() *int64 // nil = no controlling terminal
 	now        func() time.Time
+	width      func() int // terminal columns; nil = read the terminal, then COLUMNS
 }
 
 // currentDecisionEnv returns the injected environment or the real process.

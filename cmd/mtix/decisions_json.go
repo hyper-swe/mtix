@@ -4,7 +4,6 @@
 package main
 
 import (
-	"slices"
 	"strings"
 	"time"
 
@@ -106,7 +105,7 @@ func cardJSON(v service.DecisionView) decisionCardJSON {
 		Options: nonNil(req.Options), Recommend: req.Recommend, Links: nonNil(req.Links), Deadline: req.Deadline,
 		Key: req.Key, Category: req.Category, Source: req.Source, RequiresOutcome: req.RequiresOutcome, RaisedAt: v.RaisedAt,
 		AgreeingAnswers: nonNil(v.Card.AgreeingAnswers), ConflictingAnswers: nonNil(v.Card.ConflictingAnswers),
-		RefusedAnswers: nonNil(v.Card.RefusedAnswers), SupersededBy: supersededBy(v),
+		RefusedAnswers: nonNil(v.Card.RefusedAnswers), SupersededBy: nonNil(v.Card.SupersededBy),
 		Outcome: outcomeOf(v), Withdrawn: withdrawOf(v), Timeline: timelineOf(v),
 	}
 	c.Answers = make([]decisionAnswerJSON, 0, len(v.Answers))
@@ -189,17 +188,6 @@ func viewFlagNames(f *service.DecisionFlags) []string {
 	} {
 		if p.on {
 			out = append(out, p.name)
-		}
-	}
-	return out
-}
-
-func supersededBy(v service.DecisionView) []string {
-	out := []string{}
-	for i := range v.Events {
-		e := &v.Events[i]
-		if e.ID != v.ID && e.DecodeErr == nil && e.Payload.DecisionRequest != nil && slices.Contains(e.Payload.Supersedes, v.ID) {
-			out = append(out, e.ID)
 		}
 	}
 	return out

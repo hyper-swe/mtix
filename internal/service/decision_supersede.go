@@ -3,6 +3,8 @@
 
 package service
 
+import "slices"
+
 // Build the graph only from rule-1-valid requests. Higher priority terminal
 // states still have outgoing supersedes edges.
 func applySupersession(requests map[string]*DecisionFoldEvent, cards map[string]DecisionFoldCard, set decisionSet) {
@@ -27,12 +29,22 @@ func applySupersession(requests map[string]*DecisionFoldEvent, cards map[string]
 			c := cards[target]
 			if components[source] == components[target] {
 				c.KeyConflict = true
-			} else if c.State != DecisionApplied && c.State != DecisionWithdrawn {
-				c.State = DecisionSuperseded
-				c.AgreeingAnswers, c.ConflictingAnswers, c.EffectiveAnswer = nil, nil, ""
-				c.ReopenedAfterRefusal = false
+			} else {
+				c.SupersededBy = append(c.SupersededBy, source)
+				if c.State != DecisionApplied && c.State != DecisionWithdrawn {
+					c.State = DecisionSuperseded
+					c.AgreeingAnswers, c.ConflictingAnswers, c.EffectiveAnswer = nil, nil, ""
+					c.ReopenedAfterRefusal = false
+				}
 			}
 			cards[target] = c
+		}
+	}
+	for id, c := range cards {
+		if len(c.SupersededBy) > 1 {
+			slices.Sort(c.SupersededBy)
+			c.SupersededBy = slices.Compact(c.SupersededBy)
+			cards[id] = c
 		}
 	}
 	flagConcurrentRequests(requests, cards)

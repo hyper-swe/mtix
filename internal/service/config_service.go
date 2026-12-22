@@ -110,6 +110,9 @@ func (cs *ConfigService) Set(key, value string) (string, error) {
 			key, validKeyList(), model.ErrInvalidConfigKey,
 		)
 	}
+	if err := validateDecisionPolicy(key, value); err != nil {
+		return "", err
+	}
 	if validate := valueValidators[key]; validate != nil {
 		if err := validate(value); err != nil {
 			return "", err
@@ -339,7 +342,7 @@ func (cs *ConfigService) saveToFile() error {
 	var buf strings.Builder
 	sections := []string{
 		"", "api", "mcp", "data", "sync",
-		"agent", "context", "logging", "progress", "ui", "history",
+		"agent", "context", "logging", "progress", "ui", "history", "decisions",
 	}
 
 	for _, section := range sections {
@@ -421,7 +424,7 @@ func (cs *ConfigService) loadWorkspaceKey(key, value string) {
 		cs.ignoredWake[key] = value
 		return
 	}
-	if validConfigKeys[key] {
+	if validConfigKeys[key] || linkPolicyKey(key) {
 		cs.values[key] = value
 		if cs.seenInFile == nil {
 			cs.seenInFile = map[string]bool{}

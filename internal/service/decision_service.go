@@ -20,6 +20,7 @@ type DecisionRecord struct {
 	NodeID      string
 	ID          string
 	Events      []DecisionFoldEvent
+	Scope       []DecisionFoldEvent // Additional scope events for folding, not presentation.
 	Deletes     []DecisionDelete
 	Acks        []DecisionAck
 	// Local presentation facts (never part of the fold, ADR-008 section 3.3).
@@ -118,6 +119,7 @@ type DecisionStore interface {
 
 // DecisionConfig injects the clock, the hop rule and the link policy.
 type DecisionConfig struct {
+	RequiredLinkKind    func(string) string
 	Now                 func() time.Time
 	Hop                 func(to string) int64      // trigger hop + 1; nil = the process-carried rule (MTIX_WAKE_HOP + 1, FR-20.3)
 	Logger              *slog.Logger               // nil = slog.Default()

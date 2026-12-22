@@ -62,7 +62,9 @@ func requireDecisionIdentity(author string) error {
 }
 
 func foldRecord(rec DecisionRecord) (*DecisionFoldEvent, DecisionFoldCard) {
-	cards := FoldDecisions(rec.Events, rec.Deletes)
+	// The fold sees the whole scope so cycles and same-key requests resolve as
+	// over the full journal (MTIX-219.41); only the request's card is returned.
+	cards := FoldDecisions(append(rec.Events[:len(rec.Events):len(rec.Events)], rec.Scope...), rec.Deletes)
 	for i := range rec.Events {
 		if rec.Events[i].ID == rec.ID {
 			return &rec.Events[i], cards[rec.ID]

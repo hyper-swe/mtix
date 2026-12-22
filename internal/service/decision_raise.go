@@ -25,8 +25,8 @@ func (s *DecisionService) Raise(ctx context.Context, r RaiseRequest) (DecisionRe
 	if r.To == "" || r.TicketID == "" || r.RequestKey == "" {
 		return DecisionResult{}, decisionFail(DecisionInvalidInput, "", "to, ticket and request_key are required")
 	}
-	if s.cfg.RequireLink != nil && r.Request.Category != "" && s.cfg.RequireLink(r.Request.Category) && len(r.Request.Links) == 0 {
-		return DecisionResult{}, decisionFail(DecisionLinkRequired, "add --link", "category %q requires a link", r.Request.Category)
+	if missing := MissingDecisionLink(&r.Request, s.cfg.RequiredLinkKind, s.cfg.RequireLink); missing != "" {
+		return DecisionResult{}, decisionFail(DecisionLinkRequired, "add --link", "category %q requires a link of kind %q", r.Request.Category, missing)
 	}
 	// A concurrent raise by the same author redoes every lookup (MTIX-219.46).
 	return s.fenced(fmt.Sprintf("request key %q", r.RequestKey), func() (DecisionResult, error) { return s.raiseOnce(ctx, r) })

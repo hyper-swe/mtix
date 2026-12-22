@@ -165,15 +165,6 @@ func answerJSON(a service.DecisionAnswerView) decisionAnswerJSON {
 	return out
 }
 
-// missingRequiredLinks applies decisions.require_link.<category>: a card in a
-// category that needs a link, but carrying none, reports "link".
-func missingRequiredLinks(req *model.DecisionRequest, need func(string) bool) []string {
-	if req != nil && need != nil && req.Category != "" && len(req.Links) == 0 && need(req.Category) {
-		return []string{"link"}
-	}
-	return []string{}
-}
-
 // buildDecisionResource maps one service view to the card resource. Now is
 // left empty; the caller sets it after hashing.
 func (s *Server) buildDecisionResource(v service.DecisionView) decisionResource {
@@ -189,7 +180,7 @@ func (s *Server) buildDecisionResource(v service.DecisionView) decisionResource 
 		r.RaisedAt = &t
 	}
 	if req := v.Request; req != nil {
-		r.fillRequest(req, s.decisionCfg.RequireLink)
+		r.fillRequest(req, s.decisionCfg)
 	}
 	for _, a := range v.Answers {
 		aj := answerJSON(a)
@@ -204,7 +195,7 @@ func (s *Server) buildDecisionResource(v service.DecisionView) decisionResource 
 	return r
 }
 
-func (r *decisionResource) fillRequest(req *model.DecisionRequest, need func(string) bool) {
+func (r *decisionResource) fillRequest(req *model.DecisionRequest, cfg DecisionRESTConfig) {
 	r.Asker.Kind, r.Asker.Model = req.Asker.Kind, req.Asker.Model
 	r.AnswerableBy = req.AnswerableBy
 	if r.AnswerableBy == "" {
@@ -227,7 +218,10 @@ func (r *decisionResource) fillRequest(req *model.DecisionRequest, need func(str
 	r.Deadline, r.Key, r.Category = emptyToNil(req.Deadline), emptyToNil(req.Key), emptyToNil(req.Category)
 	ro := req.RequiresOutcome
 	r.RequiresOutcome = &ro
-	r.MissingRequiredLinks = missingRequiredLinks(req, need)
+	r.MissingRequiredLinks = []string{}
+	if missing := service.MissingDecisionLink(req, cfg.RequiredLinkKind, cfg.RequireLink); missing != "" {
+		r.MissingRequiredLinks = []string{missing}
+	}
 }
 
 // fillEvents builds the timeline from every journal event of the card, in event

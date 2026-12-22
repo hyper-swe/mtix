@@ -48,6 +48,7 @@ func DecisionStates() []DecisionState {
 // DecisionFoldCard (ADR-008 §3.4, MTIX-219 decisions feature) holds the derived state and fold flags of one canonical
 // request. IDs refer to canonical events. Viewer flags are computed elsewhere.
 type DecisionFoldCard struct {
+	SupersededBy                                             []string `json:"-"`
 	State                                                    DecisionState
 	InvalidReason, PinnedAnswerID, EffectiveAnswer           string
 	AgreeingAnswers, ConflictingAnswers, RefusedAnswers      []string

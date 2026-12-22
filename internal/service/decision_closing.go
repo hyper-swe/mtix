@@ -22,15 +22,11 @@ type DecisionClosing struct {
 // the card's events, which are in journal order. Like the fold, it skips
 // redacted, unsupported and malformed events and treats repeats as one event.
 func (v DecisionView) Closing() DecisionClosing {
-	var c DecisionClosing
+	c := DecisionClosing{SupersededBy: slices.Clone(v.Card.SupersededBy)}
 	set := canonicalDecisions(v.Events)
-	var request *DecisionFoldEvent
 	var counted []*DecisionFoldEvent
 	for i := range v.Events {
 		e := &v.Events[i]
-		if e.ID == v.ID {
-			request = e
-		}
 		if e.Author == v.Asker && e.invalidReason() == "" {
 			counted = append(counted, e)
 		}
@@ -42,9 +38,6 @@ func (v DecisionView) Closing() DecisionClosing {
 	for _, e := range counted {
 		if e.Payload.Kind == "withdraw" && e.Payload.DecisionWithdraw != nil {
 			c.Withdrawn = e.Payload.DecisionWithdraw
-		}
-		if set.supersedes(e, request) {
-			c.SupersededBy = append(c.SupersededBy, e.ID)
 		}
 	}
 	return c
@@ -71,20 +64,4 @@ func (v DecisionView) shownOutcome(set decisionSet, counted []*DecisionFoldEvent
 		}
 	}
 	return latest
-}
-
-// supersedes reports whether e is a later request that names request. It follows
-// the reference and scope rules of applySupersession, but does not check for
-// deleted tickets, invalid cards or cycles: the card's state decides whether it
-// is superseded. A repeat of e counts once.
-func (s decisionSet) supersedes(e, request *DecisionFoldEvent) bool {
-	if request == nil || request.Payload.DecisionRequest == nil || e.Payload.Kind != "request" || e.Payload.DecisionRequest == nil {
-		return false
-	}
-	id := s.resolve(request.ID)
-	if s.resolve(e.ID) != e.ID || e.ID == id {
-		return false
-	}
-	names := slices.ContainsFunc(e.Payload.Supersedes, func(ref string) bool { return s.resolve(ref) == id })
-	return names && sameDecisionScope(e, request)
 }

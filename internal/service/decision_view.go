@@ -23,7 +23,7 @@ func (s *DecisionService) AckClosed(ctx context.Context, ref, viewer string) err
 // AckAttention acknowledges a needs-attention card (local, kind attention).
 func (s *DecisionService) AckAttention(ctx context.Context, ref, viewer string) error {
 	return s.ack(ctx, ref, viewer, "attention", func(l loaded) bool {
-		return l.card.OutcomeConflict || l.card.DuplicateKeyConflict
+		return l.card.OutcomeConflict || l.card.DuplicateKeyConflict || s.needsUser(l)
 	}, "does not need attention")
 }
 

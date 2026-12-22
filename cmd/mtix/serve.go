@@ -116,12 +116,12 @@ func wireDecisionReader(srv *mtixhttp.Server, clock func() time.Time) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	svc, err := service.NewDecisionService(service.NewSQLiteDecisionStore(store), service.DecisionConfig{Now: clock, Logger: logger})
+	svc, err := service.NewDecisionService(service.NewSQLiteDecisionStore(store), service.DecisionConfig{RequiredLinkKind: app.configSvc.DecisionLinkKind, MaxRefusals: app.configSvc.DecisionMaxRefusals, Now: clock, Logger: logger})
 	if err != nil {
 		logger.Warn("decisions REST routes are off", "error", err)
 		return
 	}
-	srv.SetDecisionReader(svc, mtixhttp.DecisionRESTConfig{})
+	srv.SetDecisionReader(svc, mtixhttp.DecisionRESTConfig{RequiredLinkKind: app.configSvc.DecisionLinkKind})
 }
 
 // serveConfig builds the HTTP server configuration for `mtix serve`,

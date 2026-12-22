@@ -46,6 +46,8 @@ type DecisionJournal struct {
 	ID            string
 	Events        []DecisionJournalEvent
 	Deletes       []DecisionDeleteFact
+	Scope         []DecisionJournalEvent
+	ScopeDeletes  []DecisionDeleteFact
 	Acks          []DecisionAckRow
 	LocalWrites   map[string]string
 	FirstSeen     map[string]time.Time
@@ -184,6 +186,9 @@ func (s *Store) LoadDecisionJournal(ctx context.Context, id string) (j DecisionJ
 	if err := readDecisionDeletes(ctx, tx, &j); err != nil {
 		return j, err
 	}
+	if err := readDecisionScope(ctx, tx, &j); err != nil {
+		return j, err
+	}
 	if err := readDecisionLocal(ctx, tx, &j); err != nil {
 		return j, err
 	}
@@ -246,38 +251,11 @@ const decisionChainIDs = `(decision_id = ?1 OR decision_id IN
 // heldTicketDeletes reads it (ADR-008 section 3.5), so a delete whose node id a
 // rename rewrote still matches.
 func readDecisionDeletes(ctx context.Context, tx *sql.Tx, j *DecisionJournal) error {
-	rows, err := tx.QueryContext(ctx, `SELECT e.event_id, COALESCE(e.uid,''), e.node_id, e.payload FROM sync_events e
-		WHERE e.op_type = 'delete'
-		  AND (e.uid IN (SELECT ref_uid FROM decision_ticket_refs WHERE ref_uid <> '' AND `+decisionChainIDs+`)
-		       OR COALESCE(CASE WHEN json_valid(e.payload) THEN json_extract(e.payload,'$.path') END, e.node_id)
-		          IN (SELECT ref_path FROM decision_ticket_refs WHERE `+decisionChainIDs+`))`, j.ID)
+	deletes, ids, err := queryDecisionDeletes(ctx, tx, decisionChainDeletesSQL, j.ID)
 	if err != nil {
-		return fmt.Errorf("read decision deletes: %w", err)
+		return err
 	}
-	defer func() { _ = rows.Close() }()
-	var ids []string
-	for rows.Next() {
-		var id, payload string
-		var d DecisionDeleteFact
-		if err := rows.Scan(&id, &d.UID, &d.NodeID, &payload); err != nil {
-			return fmt.Errorf("scan decision delete: %w", err)
-		}
-		var p struct {
-			Path    *string `json:"path"`
-			Cascade bool    `json:"cascade"`
-		}
-		if json.Unmarshal([]byte(payload), &p) == nil {
-			d.Path, d.Cascade = p.Path, p.Cascade
-		}
-		j.Deletes = append(j.Deletes, d)
-		ids = append(ids, id)
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("read decision deletes: %w", err)
-	}
-	if err := rows.Close(); err != nil {
-		return fmt.Errorf("close decision deletes: %w", err)
-	}
+	j.Deletes = deletes
 	for _, id := range ids {
 		if t, ok, err := decisionSeen(ctx, tx, id); err != nil {
 			return err

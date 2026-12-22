@@ -59,7 +59,11 @@ func (a *SQLiteDecisionStore) LoadDecision(ctx context.Context, id string) (Deci
 		d, derr := model.DecodeDecision(e.Decision, e.Author, false)
 		rec.Events = append(rec.Events, NewDecisionFoldEvent(model.SyncEvent{EventID: e.EventID, AuthorID: e.Author}, e.To, d, derr))
 	}
-	for _, d := range j.Deletes {
+	for _, e := range j.Scope { // MTIX-219.41
+		d, derr := model.DecodeDecision(e.Decision, e.Author, false)
+		rec.Scope = append(rec.Scope, NewDecisionFoldEvent(model.SyncEvent{EventID: e.EventID, AuthorID: e.Author}, e.To, d, derr))
+	}
+	for _, d := range append(j.Deletes, j.ScopeDeletes...) {
 		rec.Deletes = append(rec.Deletes, DecisionDelete{UID: d.UID, NodeID: d.NodeID, Path: d.Path, Cascade: d.Cascade})
 	}
 	for _, k := range j.Acks {

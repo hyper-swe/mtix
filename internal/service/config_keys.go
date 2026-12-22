@@ -19,6 +19,7 @@ import (
 // its own settings rather than the hub's: the daemon's tick and a
 // shared medium's propagation are unrelated concerns (D-R12).
 var validConfigKeys = map[string]bool{
+	"decisions.max_refusals":       true,
 	"prefix":                       true,
 	"author_id":                    true,
 	"mcp.read_only":                true,

@@ -82,7 +82,8 @@ type DecisionRESTConfig struct {
 	// SyncedAt is the last completed hub or relay catch-up; nil omits it.
 	SyncedAt func(context.Context) *time.Time
 	// Legacy lists legacy decision comments for the list envelope.
-	Legacy func(context.Context) []LegacyDecision
+	Legacy           func(context.Context) []LegacyDecision
+	RequiredLinkKind func(string) string
 	// RequireLink is the decisions.require_link.<category> policy.
 	RequireLink func(category string) bool
 }

@@ -63,7 +63,7 @@ func newDecisionRun(cmd *cobra.Command) (*decisionRun, error) {
 		return nil, errors.New("not in an mtix project")
 	}
 	env := currentDecisionEnv()
-	svc, err := service.NewDecisionService(service.NewSQLiteDecisionStore(app.store), service.DecisionConfig{Now: env.now})
+	svc, err := service.NewDecisionService(service.NewSQLiteDecisionStore(app.store), service.DecisionConfig{RequiredLinkKind: app.configSvc.DecisionLinkKind, MaxRefusals: app.configSvc.DecisionMaxRefusals, Now: env.now})
 	if err != nil {
 		return nil, fmt.Errorf("decision service: %w", err)
 	}

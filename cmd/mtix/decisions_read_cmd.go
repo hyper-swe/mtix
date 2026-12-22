@@ -107,7 +107,7 @@ func (r *decisionRun) list(ctx context.Context, o decisionListOpts) error {
 		return err
 	}
 	f := service.DecisionFilter{Category: o.category, State: o.state, Since: since, Addressee: o.to}
-	if o.to == "" && !o.all {
+	if o.to == "" && !o.all && !o.closedUnacked {
 		f.Addressee = r.viewer()
 	}
 	views, err := r.fetchDecisions(ctx, f)
@@ -168,6 +168,9 @@ func selectDecisions(views []service.DecisionView, o decisionListOpts, now time.
 	var shown []service.DecisionView
 	for i := range views {
 		v := views[i]
+		if o.key != "" && (v.Request == nil || v.Request.Key != o.key) {
+			continue
+		}
 		aside := v.Flags != nil && v.Flags.SetAside
 		unacked := v.Flags != nil && v.Flags.ClosedWithoutYourAnswer
 		switch {
@@ -178,9 +181,7 @@ func selectDecisions(views []service.DecisionView, o decisionListOpts, now time.
 		case openState(v.Card.State):
 			foot.Open++
 		}
-		if o.key != "" && (v.Request == nil || v.Request.Key != o.key) {
-			continue
-		}
+
 		if keepDecision(v, o, aside, unacked) {
 			shown = append(shown, v)
 		}

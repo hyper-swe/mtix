@@ -138,6 +138,7 @@ func colorProbe() (*service.DecisionView, map[string]*string) {
 	v.Events = []service.DecisionFoldEvent{{Author: v.Asker}, {Author: v.Asker}}
 	o := &model.DecisionOutcome{Refusal: &model.DecisionRefusal{}}
 	w := &model.DecisionWithdraw{}
+	v.Events[0].Payload.Kind = "outcome"
 	v.Events[0].Payload.DecisionOutcome = o
 	v.Events[1].Payload.DecisionWithdraw = w
 	r, a := v.Request, &v.Answers[0]

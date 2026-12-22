@@ -53,7 +53,7 @@ CREATE TABLE IF NOT EXISTS decision_index_meta (
 );
 -- A fresh install starts at the current projector version (keep equal to
 -- decisionProjectorVersion; a test pins it). A MISSING row is the rebuild signal.
-INSERT OR IGNORE INTO decision_index_meta(id, projector_version, watermark_rowid) VALUES (1, 2, 0);
+INSERT OR IGNORE INTO decision_index_meta(id, projector_version, watermark_rowid) VALUES (1, 3, 0);
 
 -- Keep the writer's local identity across rebuilds.
 CREATE TABLE IF NOT EXISTS decision_local_writes (

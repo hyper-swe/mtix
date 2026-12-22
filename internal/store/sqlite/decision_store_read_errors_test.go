@@ -78,12 +78,15 @@ func TestDecisionStoreReads_DamagedState_SurfaceWrappedErrors(t *testing.T) {
 		{"journal-skips-non-decision-comment", []string{"UPDATE sync_events SET payload = 'not json' WHERE event_id = '{ans}'", "DELETE FROM decision_first_seen"}, loadJournalExpectingOneEvent, "", nil},
 		{"journal-ticket-query", []string{"ALTER TABLE nodes RENAME COLUMN deleted_at TO deleted_gone"}, loadJournal, "read decision ticket", nil},
 		{"find-key-query", []string{"DROP TABLE decision_events"}, findByKey, "find decision by key", nil},
-		{"find-key-missing-schema", []string{"DROP TABLE decision_events", "DROP TABLE decision_index_meta"}, findByKey, "", model.ErrNotFound},
+		{"find-key-missing-schema", []string{"DROP TABLE decision_events", "DROP TABLE decision_index_meta"}, findByKey, "", nil},
 		{"find-key-scan", []string{"DROP TABLE decision_events", "CREATE VIEW decision_events AS SELECT NULL AS event_id, 'request' AS kind, 'x' AS payload_sha256, 'x' AS decision_id, 'alice' AS author, 'rk' AS request_key, 1 AS journal_rowid"}, findByKey, "scan decision key", nil},
 		{"ids-by-key-query", []string{dropIndex}, idsByKey, "decisions by key", nil},
 		{"ids-by-key-scan", []string{dropIndex, "CREATE VIEW decision_index AS SELECT NULL AS decision_id, 'alice' AS asker, 'ka' AS key"}, idsByKey, "scan decisions by key", nil},
+		{"ids-by-key-missing-schema", []string{dropIndex, "DROP TABLE decision_index_meta"}, idsByKey, "", nil},
 		{"list-query", []string{dropIndex}, listIDs, "list decisions", nil},
+		{"list-missing-schema", []string{dropIndex, "DROP TABLE decision_index_meta"}, listIDs, "", nil},
 		{"count-query", []string{dropIndex}, countSince, "count raised decisions", nil},
+		{"count-missing-schema", []string{dropIndex, "DROP TABLE decision_index_meta"}, countSince, "", nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

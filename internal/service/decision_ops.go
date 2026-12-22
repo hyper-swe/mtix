@@ -50,6 +50,8 @@ type loaded struct {
 	rec  DecisionRecord
 	req  *DecisionFoldEvent
 	card DecisionFoldCard
+	// fence is set by loadForWrite: the position its write checks (MTIX-219.46).
+	fence DecisionFence
 }
 
 func requireDecisionIdentity(author string) error {
@@ -79,6 +81,25 @@ func (s *DecisionService) loadByID(ctx context.Context, id string) (loaded, erro
 		return loaded{}, decisionFail(DecisionNotFound, "", "decision not found")
 	}
 	return loaded{rec: rec, req: req, card: card}, nil
+}
+
+// loadForWrite is load after catchUp, for answer, outcome, withdraw and acks.
+// The card carries the fence its write checks (MTIX-219.46): any decision
+// event by author, by the card's asker or on this card since the lookups makes
+// the write redo them. The asker is fenced because a re-ask that supersedes
+// the card is a new request by the asker, not an event on this card.
+func (s *DecisionService) loadForWrite(ctx context.Context, ref, author string) (loaded, error) {
+	fence, err := s.catchUp(ctx)
+	if err != nil {
+		return loaded{}, err
+	}
+	l, err := s.load(ctx, ref)
+	if err != nil {
+		return loaded{}, err
+	}
+	fence.Authors, fence.Watch = []string{author, l.asker()}, []string{l.rec.ID}
+	l.fence = fence
+	return l, nil
 }
 
 func (s *DecisionService) load(ctx context.Context, ref string) (loaded, error) {
@@ -158,6 +179,8 @@ func (s *DecisionService) write(ctx context.Context, l loaded, w DecisionWrite, 
 	w.At = s.cfg.Now()
 	w.Target = l.rec.ID
 	w.Hop = s.hop(w.To)
+	w.Fence = &l.fence
+	s.readyToWrite()
 	res, err := s.store.WriteDecision(ctx, w)
 	if err != nil {
 		return DecisionResult{}, mapDecisionStoreErr(err, kind)

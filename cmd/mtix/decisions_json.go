@@ -158,6 +158,7 @@ func foldFlagNames(c service.DecisionFoldCard) []string {
 	}{
 		{c.ReopenedAfterRefusal, "reopened_after_refusal"}, {c.KeyConflict, "key_conflict"},
 		{c.DuplicateKeyConflict, "duplicate_key_conflict"}, {c.OutcomeConflict, "outcome_conflict"},
+		{c.TicketDeleted, "ticket_deleted"}, {c.TicketMatchedByPath, "ticket_matched_by_path"},
 		{c.Redacted, "redacted"}, {c.UnsupportedEvents, "unsupported_events"},
 	} {
 		if f.on {

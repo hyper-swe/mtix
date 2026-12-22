@@ -5,6 +5,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 )
 
@@ -42,17 +43,24 @@ func (s *DecisionService) ack(ctx context.Context, ref, viewer, kind string, ok 
 	if err := requireDecisionIdentity(viewer); err != nil {
 		return err
 	}
-	l, err := s.load(ctx, ref)
-	if err != nil {
-		return err
-	}
-	if !ok(l) {
-		return decisionFail(DecisionInvalidInput, "", "decision %s %s", DecisionShortID(l.rec.ID), why)
-	}
-	if err := s.store.RecordDecisionAck(ctx, l.rec.ID, viewer, kind, s.cfg.Now()); err != nil {
-		return fmt.Errorf("record %s ack: %w", kind, err)
-	}
-	return nil
+	_, err := s.fenced("decision "+ref, func() (DecisionResult, error) {
+		l, err := s.loadForWrite(ctx, ref, viewer)
+		if err != nil {
+			return DecisionResult{}, err
+		}
+		if !ok(l) {
+			return DecisionResult{}, decisionFail(DecisionInvalidInput, "", "decision %s %s", DecisionShortID(l.rec.ID), why)
+		}
+		s.readyToWrite()
+		if err := s.store.RecordDecisionAck(ctx, l.rec.ID, viewer, kind, s.cfg.Now(), &l.fence); err != nil {
+			if errors.Is(err, ErrDecisionFenceMoved) {
+				return DecisionResult{}, err
+			}
+			return DecisionResult{}, fmt.Errorf("record %s ack: %w", kind, err)
+		}
+		return DecisionResult{}, nil
+	})
+	return err
 }
 
 func (s *DecisionService) view(l loaded, viewer string) DecisionView {
@@ -68,4 +76,13 @@ func (s *DecisionService) Show(ctx context.Context, ref, viewer string) (Decisio
 		return DecisionView{}, err
 	}
 	return s.view(l, viewer), nil
+}
+
+// PreviewWrite catches up before a command selects a request or answer.
+// The mutation still reloads the card and checks its own write fence.
+func (s *DecisionService) PreviewWrite(ctx context.Context, ref string) (DecisionView, error) {
+	if err := s.store.CatchUpDecisionIndex(ctx); err != nil {
+		return DecisionView{}, fmt.Errorf("catch up before decision preview: %w", err)
+	}
+	return s.Show(ctx, ref, "")
 }

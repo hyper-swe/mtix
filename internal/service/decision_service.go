@@ -71,6 +71,10 @@ type DecisionWrite struct {
 	AckAgent     string // acknowledge AckEvent in this agent's inbox, same tx
 	AckEvent     string
 	Build        func(DecisionBuild) (DecisionBuilt, error)
+	// Fence, when set, makes the store refuse the write with
+	// ErrDecisionFenceMoved if the lookups it was built from are stale
+	// (MTIX-219.46).
+	Fence *DecisionFence
 }
 
 // DecisionWriteResult names the stored (or already existing) event.
@@ -97,9 +101,19 @@ type DecisionStore interface {
 	DecisionsByKey(ctx context.Context, asker, key string) ([]string, error)
 	ListDecisionIDs(ctx context.Context, f DecisionFilter) ([]string, error)
 	WriteDecision(ctx context.Context, w DecisionWrite) (DecisionWriteResult, error)
-	RecordDecisionAck(ctx context.Context, id, by, kind string, at time.Time) error
+	// RecordDecisionAck refuses with ErrDecisionFenceMoved when fence is set
+	// and has moved (MTIX-219.46).
+	RecordDecisionAck(ctx context.Context, id, by, kind string, at time.Time, fence *DecisionFence) error
 	// CountDecisionsRaised counts requests written by asker since the time.
 	CountDecisionsRaised(ctx context.Context, asker string, since time.Time) (int, error)
+	// CatchUpDecisionIndex installs the index on a board that never had one
+	// (MTIX-219.43) and indexes journal rows past the scan watermark
+	// (MTIX-219.45), so a raise's lookups see every decision already in the
+	// journal. A write only when there is work; nothing on a current index.
+	CatchUpDecisionIndex(ctx context.Context) error
+	// DecisionFenceToken reads the index position a write's lookups start
+	// from (MTIX-219.46): the last indexed journal row and the rebuild stamp.
+	DecisionFenceToken(ctx context.Context) (DecisionFence, error)
 }
 
 // DecisionConfig injects the clock, the hop rule and the link policy.
@@ -117,6 +131,10 @@ type DecisionConfig struct {
 type DecisionService struct {
 	store DecisionStore
 	cfg   DecisionConfig
+	// beforeWrite, when set, runs after a write's lookups and before its
+	// write transaction. Tests use it to line up two processes; nil in
+	// production (MTIX-219.46).
+	beforeWrite func()
 }
 
 // NewDecisionService builds the service. The clock is required.

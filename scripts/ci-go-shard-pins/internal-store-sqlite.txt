@@ -31,3 +31,5 @@ TestRecover_WALReplayLoss_IsIncomplete 4  # 49s
 TestHistorySize_LargeBoard_FinishesInBoundedTime 3  # 45s
 TestRecover_DuplicateRowsChooseMirror 1  # 38s
 TestRetention_LimitSet_TrimsToFloorOfNinetyPercentWithOneMarker 5  # 35s
+# Separate repeated import planning from the dry-run and checksum heap tests on shard 3.
+TestPlanImportStaged_PeakHeapDoesNotScaleWithBoard 4

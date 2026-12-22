@@ -133,10 +133,21 @@ func (s *Store) ResolveDecisionRef(ctx context.Context, ref string) (string, err
 	return "", &DecisionAmbiguousError{ShortIDs: shorts}
 }
 
-// decisionReadErr hides the missing-table case of a store that has no decisions yet.
+// decisionReadErr hides the missing-table case of a store that has no decisions
+// yet: a lookup of one decision reports not found.
 func (s *Store) decisionReadErr(what string, err error) error {
 	if s.decisionSchemaMissing(context.Background()) {
 		return fmt.Errorf("%s: %w", what, model.ErrNotFound)
+	}
+	return fmt.Errorf("%s: %w", what, err)
+}
+
+// decisionSetReadErr reads the missing-table case of a store that has no
+// decisions yet as an empty set: a list, key or count read returns nothing and
+// no error (MTIX-219.43). The schema itself still waits for the first write.
+func (s *Store) decisionSetReadErr(ctx context.Context, what string, err error) error {
+	if s.decisionSchemaMissing(ctx) {
+		return nil
 	}
 	return fmt.Errorf("%s: %w", what, err)
 }
@@ -367,7 +378,7 @@ func (s *Store) FindDecisionEventsByKey(ctx context.Context, author, key string)
 	rows, err := s.readDB.QueryContext(ctx, `SELECT event_id, COALESCE(kind,''), COALESCE(payload_sha256,''), COALESCE(decision_id,'')
 		FROM decision_events WHERE author = ? AND request_key = ? ORDER BY journal_rowid`, author, key)
 	if err != nil {
-		return nil, s.decisionReadErr("find decision by key", err)
+		return nil, s.decisionSetReadErr(ctx, "find decision by key", err)
 	}
 	defer func() { _ = rows.Close() }()
 	var out []DecisionKeyRow
@@ -384,7 +395,7 @@ func (s *Store) FindDecisionEventsByKey(ctx context.Context, author, key string)
 func (s *Store) queryIDs(ctx context.Context, what, query string, args ...any) ([]string, error) {
 	rows, err := s.readDB.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, s.decisionReadErr(what, err)
+		return nil, s.decisionSetReadErr(ctx, what, err)
 	}
 	defer func() { _ = rows.Close() }()
 	var ids []string
@@ -416,7 +427,7 @@ func (s *Store) CountDecisionRequestsSince(ctx context.Context, asker string, si
 	err := s.readDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM decision_index WHERE asker = ? AND raised_at IS NOT NULL AND raised_at >= ?`,
 		asker, decisionTime(since)).Scan(&n)
 	if err != nil {
-		return 0, s.decisionReadErr("count raised decisions", err)
+		return 0, s.decisionSetReadErr(ctx, "count raised decisions", err)
 	}
 	return n, nil
 }

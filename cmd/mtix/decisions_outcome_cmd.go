@@ -97,7 +97,7 @@ func (r *decisionRun) outcome(ctx context.Context, cmd *cobra.Command, ref strin
 	if o.applied == o.refused {
 		return invalidFlag("give exactly one of --applied or --refused")
 	}
-	view, err := r.svc.Show(ctx, ref, "")
+	view, err := r.svc.PreviewWrite(ctx, ref)
 	if err != nil {
 		return err
 	}
@@ -230,7 +230,7 @@ withdraw is idempotent.
 }
 
 func (r *decisionRun) withdraw(ctx context.Context, cmd *cobra.Command, ref string, o decisionWithdrawOpts) error {
-	view, err := r.svc.Show(ctx, ref, "")
+	view, err := r.svc.PreviewWrite(ctx, ref)
 	if err != nil {
 		return err
 	}

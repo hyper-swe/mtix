@@ -84,7 +84,7 @@ func (r *decisionRun) answer(ctx context.Context, ref string, o decisionAnswerOp
 		return decisionRefused(service.DecisionInvalidInput, "use the full short id, for example d-7f3a91c2 (see: mtix decisions list)",
 			"answer needs the full short id (d- and 8 hex characters) or the full event id, not %q", format.SafeLine(ref))
 	}
-	view, err := r.svc.Show(ctx, ref, "")
+	view, err := r.svc.PreviewWrite(ctx, ref)
 	if err != nil {
 		return err
 	}

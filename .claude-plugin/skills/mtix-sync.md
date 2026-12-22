@@ -14,6 +14,14 @@ Structured decision comments travel in the journal. Each checkout rebuilds its
 decision index from those events and keeps its own first-seen times and
 acknowledgements. A fresh checkout establishes its baseline when a clone or
 pull reaches the hub head. A relay-only checkout waits for an empty drain.
+After an upgrade from 0.5.x, a board has no decision index until this build's
+first write. Until then decision lists, key lookups and counts read as empty
+(not an error), so decisions synced in earlier are not listed yet, and
+`decisions show` of one id reports not found. Any sync apply or edit builds the
+index from the journal. A raise, answer, outcome, withdraw or acknowledgement
+first brings the index up to date with the journal (it builds the index, or
+indexes journal rows not yet indexed), so its key, rate-limit and card checks
+see every decision already in the journal.
 
 After discard, replace-import drops or inbox recovery, the decision index is rebuilt
 from the surviving journal in the same transaction. Restoring a database snapshot

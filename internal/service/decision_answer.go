@@ -14,15 +14,21 @@ import (
 
 // Answer writes an answer (ADR-008 sections 4.4, 5.3). Every refusal happens
 // before any write, and the request's inbox ack rides the same transaction.
+// A concurrent write to the card redoes every check (MTIX-219.46).
 func (s *DecisionService) Answer(ctx context.Context, r AnswerRequest) (DecisionResult, error) {
 	if err := requireDecisionIdentity(r.Author); err != nil {
 		return DecisionResult{}, err
 	}
-	l, err := s.load(ctx, r.Ref)
+	return s.fenced("decision "+r.Ref, func() (DecisionResult, error) { return s.answerOnce(ctx, r) })
+}
+
+func (s *DecisionService) answerOnce(ctx context.Context, r AnswerRequest) (DecisionResult, error) {
+	l, err := s.loadForWrite(ctx, r.Ref, r.Author)
 	if err != nil {
 		return DecisionResult{}, err
 	}
-	if err := l.checkConfirmation(r.Confirmed); err != nil {
+	err = l.checkConfirmation(r.Confirmed)
+	if err != nil {
 		return DecisionResult{}, err
 	}
 	prior, err := s.retried(ctx, r.Author, r.RequestKey, "answer", l)

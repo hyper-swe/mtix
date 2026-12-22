@@ -61,6 +61,31 @@ To keep the older schema, write to the board only with the mtix version that
 wrote it. When the file declares a NEWER schema than this binary writes, the
 fix says to upgrade mtix instead. The check never writes the file, including with `--fix`.
 
+On a board that holds decisions, doctor adds two read-only rows (ADR-008
+section 3.5). `decisions.deleted-ticket` warns for every decision whose ticket
+was deleted: such a card is `invalid` on every replica, including the asker's,
+and a later answer, outcome or withdraw is refused with `TICKET_DELETED`. A
+local `mtix undelete` does not revive it. The fix is to re-raise the decision on
+a live ticket, or to ask the sync owner to suppress the quarantined event.
+`decisions.ticket-uncertain` warns for an open card whose ticket has no live
+row here while no synced delete matches it (a missed match), and for a card
+closed by a display-path match whose ticket is live here (a possible false
+positive after a renumber or a reused id). The fix depends on the card's
+`reason`. For a missed match (`ticket_gone_locally_predicate_false`) the asker
+raises the decision again on another live ticket, with the same decision key
+(`--key`) if the card has one: the new card then replaces the old one. Or set
+the card aside with `mtix decisions set-aside <id>`; doctor keeps listing it. A
+withdraw is refused there, because the ticket has no live row. For a path match
+(`matched_by_path_ticket_live`) the asker raises the decision again on the same
+ticket, on this board, with a new request key (`--request-key`, fresh by
+default); the closed card cannot be withdrawn or set aside, and stays listed
+here. When both kinds are listed, the row prints both fixes, each after its
+reason. With
+`--json` each row lists the cards in its `data.decisions` array (`id`,
+`short_id`, `ticket` as the path at raise, `state`, and `reason` for the
+uncertain row). A 0.5.x or 0.6.0 `mtix delete --cascade` records no cascade,
+so cards on the children it deleted stay open on every replica.
+
 Setup completion (`setup.done`, MTIX-112.19.2) remains a FUTURE registration.
 Do not infer that setup is current from the absence of that row.
 

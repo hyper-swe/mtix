@@ -47,7 +47,7 @@ machines. Bulk acknowledgement is not part of this command.`,
 }
 
 func (r *decisionRun) ack(ctx context.Context, ref, kind string) error {
-	view, err := r.svc.Show(ctx, ref, "")
+	view, err := r.svc.PreviewWrite(ctx, ref)
 	if err != nil {
 		return err
 	}

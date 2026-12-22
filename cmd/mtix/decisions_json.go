@@ -205,20 +205,14 @@ func supersededBy(v service.DecisionView) []string {
 	return out
 }
 
-// outcomeOf returns the asker's last outcome; another author's outcome counts
-// for nothing (ADR-008 section 3.4).
 func outcomeOf(v service.DecisionView) *decisionOutcomeJSON {
-	var out *decisionOutcomeJSON
-	for i := range v.Events {
-		e := &v.Events[i]
-		if e.DecodeErr != nil || e.Author != v.Asker || e.Payload.DecisionOutcome == nil {
-			continue
-		}
-		o := e.Payload.DecisionOutcome
-		out = &decisionOutcomeJSON{EventID: e.ID, Author: e.Author, Answer: o.Answer, Result: o.Result,
-			SeenAnswers: nonNil(o.SeenAnswers), Receipt: o.Receipt, Refusal: o.Refusal}
+	c := v.Closing()
+	e, o := c.OutcomeEvent, c.Outcome
+	if e == nil {
+		return nil
 	}
-	return out
+	return &decisionOutcomeJSON{EventID: e.ID, Author: e.Author, Answer: o.Answer, Result: o.Result,
+		SeenAnswers: nonNil(o.SeenAnswers), Receipt: o.Receipt, Refusal: o.Refusal}
 }
 
 func withdrawOf(v service.DecisionView) *decisionWithdrawJSON {

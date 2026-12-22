@@ -1147,6 +1147,8 @@ mtix decisions show d-7f3a91c2         # one card: question, options, answers, o
 mtix decisions answer d-7f3a91c2 --option approve
 ```
 
+`mtix decisions list --state` accepts only the listed lowercase states. On an applied card, `show` and `show --json` give the first applied outcome for the pinned answer, even after a later refusal. Without a pin they show the latest valid outcome from the asker.
+
 Identity is `--as <id>`, else `MTIX_AUTHOR_ID`, else the `author_id` config key. Every subcommand takes `--json`; stored text is printed exactly in JSON and with control, escape and bidirectional characters stripped in text output.
 
 ### Listing and showing

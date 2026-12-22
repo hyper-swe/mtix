@@ -35,7 +35,7 @@ you, with overdue and conflicted ones first, then the oldest.
   --to <id>          decisions addressed to <id>
   --state <state>    only this state (open, answered, conflicted, applied,
                      withdrawn, superseded, invalid); closed states are
-                     hidden unless named
+                     hidden unless named. Use lowercase; unknown states fail.
   --key <key>        only the cards raised with this key
   --category <name>  only this category
   --since <when>     raised since a duration ago (24h) or an RFC 3339 time
@@ -46,6 +46,10 @@ you, with overdue and conflicted ones first, then the oldest.
 Set-aside decisions are hidden and counted in the footer.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			states := service.DecisionStates()
+			if cmd.Flags().Changed("state") && !slices.Contains(states, service.DecisionState(o.state)) {
+				return fmt.Errorf("--state must be one of %v: %w", states, model.ErrInvalidInput)
+			}
 			r, err := newDecisionRun(cmd)
 			if err != nil {
 				return err
@@ -228,6 +232,8 @@ func newDecisionsShowCmd() *cobra.Command {
 answers, outcome and presentation flags. <id> is a short id (d-7f3a91c2), a
 unique prefix of it, or the full event id; an ambiguous prefix lists the
 candidates. --json prints the mtix.decision/1 card with the full timeline.
+Both formats show the first applied outcome for the pinned answer, or the
+latest valid outcome from the asker if no answer is pinned.
 
 Without --json the card prints in full, wrapped to the terminal (40 to 120
 columns; 80 when output is not a terminal). Nothing is cut, so a card over about

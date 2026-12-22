@@ -12,6 +12,7 @@ import (
 // DecisionClosing holds the members of a card that the asker's later events
 // give it (ADR-008 section 9.2).
 type DecisionClosing struct {
+	OutcomeEvent *DecisionFoldEvent
 	Outcome      *model.DecisionOutcome
 	Withdrawn    *model.DecisionWithdraw
 	SupersededBy []string
@@ -34,7 +35,10 @@ func (v DecisionView) Closing() DecisionClosing {
 			counted = append(counted, e)
 		}
 	}
-	c.Outcome = v.shownOutcome(set, counted)
+	c.OutcomeEvent = v.shownOutcome(set, counted)
+	if c.OutcomeEvent != nil {
+		c.Outcome = c.OutcomeEvent.Payload.DecisionOutcome
+	}
 	for _, e := range counted {
 		if e.Payload.Kind == "withdraw" && e.Payload.DecisionWithdraw != nil {
 			c.Withdrawn = e.Payload.DecisionWithdraw
@@ -51,19 +55,19 @@ func (v DecisionView) Closing() DecisionClosing {
 // arrives by sync, can move the pin. While an answer is pinned, the card shows
 // the first applied outcome that names it or a repeat of it, and never the
 // outcome of another answer. Without a pin it shows the latest outcome.
-func (v DecisionView) shownOutcome(set decisionSet, counted []*DecisionFoldEvent) *model.DecisionOutcome {
-	var latest *model.DecisionOutcome
+func (v DecisionView) shownOutcome(set decisionSet, counted []*DecisionFoldEvent) *DecisionFoldEvent {
+	var latest *DecisionFoldEvent
 	for _, e := range counted {
 		o := e.Payload.DecisionOutcome
 		if e.Payload.Kind != "outcome" || o == nil {
 			continue
 		}
 		if v.Card.PinnedAnswerID == "" {
-			latest = o
+			latest = e
 			continue
 		}
 		if o.Result == "applied" && set.resolve(o.Answer) == v.Card.PinnedAnswerID {
-			return o
+			return e
 		}
 	}
 	return latest

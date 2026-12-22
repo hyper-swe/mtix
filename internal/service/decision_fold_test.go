@@ -265,6 +265,8 @@ func TestFoldDecisions_HigherPriorityStatesSurviveSupersession(t *testing.T) {
 	w.Payload.DecisionWithdraw = &model.DecisionWithdraw{}
 	require.EqualValues(t, "superseded", card(r, next, a, b).State)
 	require.EqualValues(t, "withdrawn", card(r, next, a, b, w).State)
+	require.Equal(t, []string{"next"}, card(r, next, a, b, w).SupersededBy)
+	require.Equal(t, []string{"next"}, card(r, next, a, b, w, foldOutcome("o", "applied", "a")).SupersededBy)
 	require.EqualValues(t, "applied", card(r, next, a, b, w, foldOutcome("o", "applied", "a")).State)
 }
 

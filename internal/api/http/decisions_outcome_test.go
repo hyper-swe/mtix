@@ -39,6 +39,7 @@ func repeatable(e service.DecisionFoldEvent, key, hash string) service.DecisionF
 
 func withdrawEvent(author, code string) service.DecisionFoldEvent {
 	e := journalEvent("w-"+author, author, "withdraw")
+	e.Payload.Target = decTestID
 	e.Payload.DecisionWithdraw = &model.DecisionWithdraw{ReasonCode: code}
 	return e
 }
@@ -99,11 +100,14 @@ func TestDecisionRESTShow_Outcome_BelongsToThePinnedAnswer(t *testing.T) {
 func TestDecisionRESTShow_WithdrawnAndSupersededBy_CountTheAskerOnly(t *testing.T) {
 	v := fixtureView()
 	v.Events = append(v.Events, withdrawEvent("other", "other"), requestAgain("r-other", "other", "", decTestID), requestAgain("r-unrelated", "asker", "", "another-id"))
+	v.Card = service.FoldDecisions(v.Events, nil)[v.ID]
 	got := shownCard(t, v)
 	assert.Nil(t, got["withdrawn"])
 	assert.Equal(t, []any{}, got["superseded_by"])
 
 	v.Events = append(v.Events, withdrawEvent("asker", "no_longer_needed"), requestAgain("r-asker", "asker", "", decTestID))
+	v.Card = service.FoldDecisions(v.Events, nil)[v.ID]
+	require.Equal(t, service.DecisionWithdrawn, v.Card.State)
 	got = shownCard(t, v)
 	withdrawn, ok := got["withdrawn"].(map[string]any)
 	require.True(t, ok, "the card has a withdrawal")
@@ -131,6 +135,7 @@ func TestDecisionRESTShow_EventsTheFoldSkips_GiveNoMembers(t *testing.T) {
 				spoil(&e)
 				v := fixtureView()
 				v.Events = append(v.Events, e)
+				v.Card = service.FoldDecisions(v.Events, nil)[v.ID]
 				got := shownCard(t, v)
 				assert.Empty(t, got[member])
 				assert.Len(t, got["timeline"], 2)
@@ -146,5 +151,6 @@ func TestDecisionRESTShow_SupersededBy_FollowsTheFold(t *testing.T) {
 	v.Events = append(v.Events, requestAgain("r-key", "asker", "another-key", decTestID),
 		repeatable(requestAgain("r1", "asker", "", decTestID), "k1", "h1"),
 		repeatable(requestAgain("r1-repeat", "asker", "", decTestID), "k1", "h1"))
+	v.Card = service.FoldDecisions(v.Events, nil)[v.ID]
 	assert.Equal(t, []any{"r1"}, shownCard(t, v)["superseded_by"])
 }

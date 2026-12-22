@@ -432,3 +432,22 @@ func TestDecisionsFreshnessIsDeclared(t *testing.T) {
 		assert.Equal(t, freshnessWrite, fixedCommandFreshness(p), p)
 	}
 }
+
+func TestClosedUnackedIncludesListedViewer(t *testing.T) {
+	decisionsFixture(t)
+	for _, key := range []string{"alpha", "beta"} {
+		id, _ := raiseOnTicket(t, "Proceed?", "--key", key, "--answerer", "delegate")
+		mustDecisions(t, "", "withdraw", id, "--as", testAsker, "--reason-code", "no_longer_needed")
+	}
+	_, err := app.store.WriteDB().ExecContext(t.Context(), `UPDATE decision_local_meta SET baseline_at='2000-01-01T00:00:00Z' WHERE id=1`)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		viewer string
+		count  int
+	}{{"delegate", 1}, {"stranger", 0}, {testFounder, 1}} {
+		var page decisionListJSON
+		require.NoError(t, json.Unmarshal([]byte(mustDecisions(t, "", "list", "--closed-unacked", "--as", tc.viewer, "--key", "alpha", "--json")), &page))
+		require.Len(t, page.Items, tc.count)
+		require.Equal(t, tc.count, page.ClosedUnacked)
+	}
+}

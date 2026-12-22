@@ -16,6 +16,7 @@ import (
 // DecisionRecord is every journal event of one request: the request first,
 // then every event whose target is the request (ADR-008 section 3.3).
 type DecisionRecord struct {
+	NodeID  string
 	ID      string
 	Events  []DecisionFoldEvent
 	Deletes []DecisionDelete
@@ -79,6 +80,7 @@ type DecisionWriteResult struct {
 // DecisionFilter selects requests for list. Zero values match everything.
 type DecisionFilter struct {
 	Addressee, Asker, Category, State string
+	Key                               string    // exact request key (request.key)
 	Since                             time.Time // zero = no filter; unknown raised_at is excluded when set
 	Limit                             int       // 0 = 50, capped at 200
 	Cursor                            string    // opaque, bound to the normalised filter and viewer
@@ -142,6 +144,7 @@ func (s *DecisionService) hop(to string) int64 {
 
 // DecisionView is the show/list shape: fold result plus presentation flags.
 type DecisionView struct {
+	NodeID                 string
 	ID, ShortID, Asker, To string
 	Request                *model.DecisionRequest
 	Card                   DecisionFoldCard

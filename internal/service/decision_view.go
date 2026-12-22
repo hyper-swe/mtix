@@ -56,7 +56,7 @@ func (s *DecisionService) ack(ctx context.Context, ref, viewer, kind string, ok 
 }
 
 func (s *DecisionService) view(l loaded, viewer string) DecisionView {
-	return DecisionView{ID: l.rec.ID, ShortID: DecisionShortID(l.rec.ID), Asker: l.asker(), To: l.req.To,
+	return DecisionView{ID: l.rec.ID, NodeID: l.rec.NodeID, ShortID: DecisionShortID(l.rec.ID), Asker: l.asker(), To: l.req.To,
 		Request: l.req.Payload.DecisionRequest, Card: l.card, Events: l.rec.Events,
 		Answers: l.answerViews(), RaisedAt: decisionEventTime(l.rec.ID), Flags: s.flags(l, viewer)}
 }

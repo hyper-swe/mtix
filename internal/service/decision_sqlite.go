@@ -47,7 +47,7 @@ func (a *SQLiteDecisionStore) LoadDecision(ctx context.Context, id string) (Deci
 	if err != nil {
 		return DecisionRecord{}, mapSQLiteDecisionErr(err)
 	}
-	rec := DecisionRecord{ID: id, LocalWrites: j.LocalWrites, FirstSeen: j.FirstSeen, DeleteSeen: j.DeleteSeen,
+	rec := DecisionRecord{ID: id, NodeID: j.NodeID, LocalWrites: j.LocalWrites, FirstSeen: j.FirstSeen, DeleteSeen: j.DeleteSeen,
 		BaselineAt: j.BaselineAt, Rebuilding: j.Rebuilding, TicketMissing: j.TicketMissing}
 	for _, e := range j.Events {
 		d, derr := model.DecodeDecision(e.Decision, e.Author, false)

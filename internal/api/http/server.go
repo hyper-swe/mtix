@@ -66,6 +66,12 @@ type Server struct {
 	// onAddressedSend requests a push after an addressed comment commits
 	// (MTIX-112.20.2); nil means the comment route stays silent about pushing.
 	onAddressedSend AddressedSendHook
+	// decisionReads and decisionWrites serve /api/v1/decisions (ADR-008 section
+	// 9.2, MTIX-219.18). Without a reader every decisions route answers 503,
+	// without a writer every change does.
+	decisionReads  DecisionReader
+	decisionWrites DecisionWriter
+	decisionCfg    DecisionRESTConfig
 }
 
 // NewServer creates a new HTTP server with all middleware configured.
@@ -184,6 +190,7 @@ func (s *Server) setupRoutes() {
 		s.registerAgentRoutes(v1)
 		s.registerAdminRoutes(v1)
 		s.registerBulkRoutes(v1)
+		s.registerDecisionRoutes(v1)
 	}
 
 	// Mount embedded SPA UI at root per FR-9.1.

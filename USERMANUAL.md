@@ -1973,6 +1973,27 @@ To reach the server from another machine, bind to the address that clients use a
 
 The REST API is available at `/api/v1/` when the server is running. All mutation endpoints require the `X-Requested-With: mtix` header for CSRF protection.
 
+### Decision Endpoints
+
+`/api/v1/decisions` lists and shows the decisions of this board (ADR-008 section 9.2, resource `mtix.decision/1`). It is read only for now: the change routes exist, but every one answers `503` with code `DECISIONS_UNAVAILABLE`.
+
+| Route | State | Notes |
+|---|---|---|
+| `GET /api/v1/decisions?to=&state=&key=&category=&since=&cursor=&limit=` | works | Envelope `{items, next_cursor, now, synced_at, viewer, legacy}`, newest first, 50 cards a page (at most 200) |
+| `GET /api/v1/decisions/{id}` | works | One card, with `answers[]`. The id is the request's event id, a unique prefix of at least 8 characters, or the short id `d-xxxxxxxx` |
+| `POST /api/v1/decisions`, `/{id}/answers`, `/{id}/outcomes`, `/{id}/withdraw`, `/{id}/ack-closed`, `/{id}/ack-attention`, `/{id}/set-aside` | off | `503 DECISIONS_UNAVAILABLE` until web sessions land (MTIX-219.19) |
+
+- **Local only.** Every decisions route, reads included, answers only when the server listens on a loopback address and the caller is on the same machine. Otherwise it answers `403` with code `NOT_LOOPBACK`, also when the request carries the right bearer token: that token is one secret shared by every client and travels over plain HTTP, so it does not say who is reading.
+- **Origin.** A request without an `Origin` header is accepted for list and show. An `Origin` that is present must be exactly the one this server listens on (`localhost`, `127.0.0.1` and `[::1]` count as the same host on the same port); anything else gets `403 ORIGIN_MISMATCH`. No decisions response carries a CORS header.
+- **Filters.** `state` is one of `open`, `answered`, `conflicted`, `applied`, `withdrawn`, `superseded` and `invalid`; any other value gets `400 INVALID_INPUT`. `category` is free text chosen by the asker, so an unknown one gets an empty page.
+- **Outcome.** An applied card shows the first applied outcome of the answer in `effective_answer` or of a repeat of that answer, and never the outcome of another answer: when no applied outcome belongs to that answer, `outcome` is `null`. The `answer` in the outcome can be the id of the repeat. Any other card shows the latest outcome, or `null`. An outcome that is redacted or cannot be read is skipped; the timeline still lists it.
+- **Superseded by.** `superseded_by` is only a link: it lists the later requests of the same asker that name this one. `state` alone decides whether the card is superseded. The list can be filled while `state` is not `superseded`: the replacing request's own ticket was deleted, this card is `invalid`, this card is already `applied` or `withdrawn`, or the two requests replace each other (flag `key_conflict`).
+- **Read consistency.** Each card shows the events, local facts and current ticket ID from one snapshot. Different cards on the same page may reflect different commits. A missing local ticket row does not erase the ID from the journal.
+- **Paging.** Pass `next_cursor` back as `cursor` with the same filters; it is empty on the last page. A cursor used with other filters gets `400 INVALID_INPUT`.
+- **ETag.** List and show return a strong `ETag`, the SHA-256 of the body without `now`. Send it as `If-None-Match` to get `304` when nothing changed. Responses are `no-store`, so keep the last body yourself.
+- **Not filled yet.** `legacy` is always `[]`, and `synced_at` is always absent. `viewer` and the `view_flags` of a card need a session, so `viewer` is absent and `view_flags` is `[]`.
+- **Errors** are `{"error": {code, message, fix}}`; `fix` is present only when there is one. A `503` with code `BUSY` carries `Retry-After`: send the same request again.
+
 ### Node Endpoints
 
 | Method | Path | Description |

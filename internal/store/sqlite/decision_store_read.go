@@ -40,6 +40,7 @@ type DecisionAckRow struct {
 // DecisionJournal is everything the service folds for one request: the
 // request first, then every event naming it, plus local presentation facts.
 type DecisionJournal struct {
+	NodeID        string
 	ID            string
 	Events        []DecisionJournalEvent
 	Deletes       []DecisionDeleteFact
@@ -113,28 +114,47 @@ const decisionEventsSQL = `SELECT e.event_id, e.author_id, e.payload FROM sync_e
 	          AND EXISTS (SELECT 1 FROM json_each(x.payload, '$.decision.supersedes') j WHERE j.value = ?1))
 	ORDER BY (e.event_id = ?1) DESC, e.rowid`
 
-// LoadDecisionJournal reads the journal facts of one request.
-func (s *Store) LoadDecisionJournal(ctx context.Context, id string) (DecisionJournal, error) {
-	j := DecisionJournal{ID: id, Rebuilding: s.decisions.rebuilding.Load(), LocalWrites: map[string]string{}, FirstSeen: map[string]time.Time{}}
-	if err := s.readDecisionEvents(ctx, &j); err != nil {
+// LoadDecisionJournal reads one card, including the current ticket path,
+// from a single WAL snapshot. Other cards may see later commits.
+func (s *Store) LoadDecisionJournal(ctx context.Context, id string) (j DecisionJournal, err error) {
+	tx, err := s.readDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return j, fmt.Errorf("begin decision snapshot: %w", err)
+	}
+	defer func() {
+		if rollbackErr := tx.Rollback(); rollbackErr != nil && !errors.Is(rollbackErr, sql.ErrTxDone) {
+			err = errors.Join(err, fmt.Errorf("rollback decision snapshot: %w", rollbackErr))
+		}
+	}()
+	j = DecisionJournal{ID: id, Rebuilding: s.decisions.rebuilding.Load(), LocalWrites: map[string]string{}, FirstSeen: map[string]time.Time{}}
+	if err := readDecisionEvents(ctx, tx, &j); err != nil {
 		return j, err
 	}
 	if len(j.Events) == 0 || j.Events[0].EventID != id {
 		return j, fmt.Errorf("decision %q: %w", id, model.ErrNotFound)
 	}
-	if err := s.readDecisionDeletes(ctx, &j); err != nil {
+	if err := readDecisionDeletes(ctx, tx, &j); err != nil {
 		return j, err
 	}
-	if err := s.readDecisionLocal(ctx, &j); err != nil {
+	if err := readDecisionLocal(ctx, tx, &j); err != nil {
 		return j, err
+	}
+	if err := readDecisionTicket(ctx, tx, &j); err != nil {
+		return j, err
+	}
+	if err := tx.Commit(); err != nil {
+		return j, fmt.Errorf("commit decision snapshot: %w", err)
 	}
 	return j, nil
 }
 
-func (s *Store) readDecisionEvents(ctx context.Context, j *DecisionJournal) error {
-	rows, err := s.readDB.QueryContext(ctx, decisionEventsSQL, j.ID)
+func readDecisionEvents(ctx context.Context, tx *sql.Tx, j *DecisionJournal) error {
+	rows, err := tx.QueryContext(ctx, decisionEventsSQL, j.ID)
 	if err != nil {
-		return s.decisionReadErr("read decision events", err)
+		if installed, checkErr := tableExists(ctx, tx, "decision_index_meta"); checkErr == nil && !installed {
+			err = model.ErrNotFound
+		}
+		return fmt.Errorf("read decision events: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
@@ -174,8 +194,8 @@ const decisionChainIDs = `(decision_id = ?1 OR decision_id IN
 // payload path when present and the envelope node id otherwise, as
 // heldTicketDeletes reads it (ADR-008 section 3.5), so a delete whose node id a
 // rename rewrote still matches.
-func (s *Store) readDecisionDeletes(ctx context.Context, j *DecisionJournal) error {
-	rows, err := s.readDB.QueryContext(ctx, `SELECT e.event_id, COALESCE(e.uid,''), e.node_id, e.payload FROM sync_events e
+func readDecisionDeletes(ctx context.Context, tx *sql.Tx, j *DecisionJournal) error {
+	rows, err := tx.QueryContext(ctx, `SELECT e.event_id, COALESCE(e.uid,''), e.node_id, e.payload FROM sync_events e
 		WHERE e.op_type = 'delete'
 		  AND (e.uid IN (SELECT ref_uid FROM decision_ticket_refs WHERE ref_uid <> '' AND `+decisionChainIDs+`)
 		       OR COALESCE(CASE WHEN json_valid(e.payload) THEN json_extract(e.payload,'$.path') END, e.node_id)
@@ -204,8 +224,11 @@ func (s *Store) readDecisionDeletes(ctx context.Context, j *DecisionJournal) err
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("read decision deletes: %w", err)
 	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close decision deletes: %w", err)
+	}
 	for _, id := range ids {
-		if t, ok, err := s.decisionSeen(ctx, id); err != nil {
+		if t, ok, err := decisionSeen(ctx, tx, id); err != nil {
 			return err
 		} else if ok && (j.DeleteSeen == nil || t.Before(*j.DeleteSeen)) {
 			j.DeleteSeen = &t
@@ -214,9 +237,9 @@ func (s *Store) readDecisionDeletes(ctx context.Context, j *DecisionJournal) err
 	return nil
 }
 
-func (s *Store) decisionSeen(ctx context.Context, id string) (time.Time, bool, error) {
+func decisionSeen(ctx context.Context, tx *sql.Tx, id string) (time.Time, bool, error) {
 	var at string
-	err := s.readDB.QueryRowContext(ctx, `SELECT seen_at FROM decision_first_seen WHERE event_id = ?`, id).Scan(&at)
+	err := tx.QueryRowContext(ctx, `SELECT seen_at FROM decision_first_seen WHERE event_id = ?`, id).Scan(&at)
 	if errors.Is(err, sql.ErrNoRows) {
 		return time.Time{}, false, nil
 	}
@@ -228,17 +251,17 @@ func (s *Store) decisionSeen(ctx context.Context, id string) (time.Time, bool, e
 }
 
 // readDecisionLocal loads the local facts: who wrote what here, first-seen
-// times, the baseline, the acknowledgements and whether the ticket row is gone.
-func (s *Store) readDecisionLocal(ctx context.Context, j *DecisionJournal) error {
+// times, the baseline, and the acknowledgements.
+func readDecisionLocal(ctx context.Context, tx *sql.Tx, j *DecisionJournal) error {
 	for _, e := range j.Events {
 		var as string
-		err := s.readDB.QueryRowContext(ctx, `SELECT written_as FROM decision_local_writes WHERE event_id = ?`, e.EventID).Scan(&as)
+		err := tx.QueryRowContext(ctx, `SELECT written_as FROM decision_local_writes WHERE event_id = ?`, e.EventID).Scan(&as)
 		if err == nil {
 			j.LocalWrites[e.EventID] = as
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("read local write: %w", err)
 		}
-		t, ok, err := s.decisionSeen(ctx, e.EventID)
+		t, ok, err := decisionSeen(ctx, tx, e.EventID)
 		if err != nil {
 			return err
 		}
@@ -247,7 +270,7 @@ func (s *Store) readDecisionLocal(ctx context.Context, j *DecisionJournal) error
 		}
 	}
 	var base sql.NullString
-	if err := s.readDB.QueryRowContext(ctx, `SELECT baseline_at FROM decision_local_meta WHERE id = 1`).Scan(&base); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT baseline_at FROM decision_local_meta WHERE id = 1`).Scan(&base); err != nil {
 		return fmt.Errorf("read decision baseline: %w", err)
 	}
 	if base.Valid {
@@ -257,11 +280,11 @@ func (s *Store) readDecisionLocal(ctx context.Context, j *DecisionJournal) error
 		}
 		j.BaselineAt = &t
 	}
-	return s.readDecisionAcks(ctx, j)
+	return readDecisionAcks(ctx, tx, j)
 }
 
-func (s *Store) readDecisionAcks(ctx context.Context, j *DecisionJournal) error {
-	rows, err := s.readDB.QueryContext(ctx, `SELECT by_author, kind, acked_at FROM decision_acks WHERE decision_id = ?`, j.ID)
+func readDecisionAcks(ctx context.Context, tx *sql.Tx, j *DecisionJournal) error {
+	rows, err := tx.QueryContext(ctx, `SELECT by_author, kind, acked_at FROM decision_acks WHERE decision_id = ?`, j.ID)
 	if err != nil {
 		return fmt.Errorf("read decision acks: %w", err)
 	}
@@ -280,13 +303,21 @@ func (s *Store) readDecisionAcks(ctx context.Context, j *DecisionJournal) error 
 	if err = rows.Err(); err != nil {
 		return fmt.Errorf("read decision acks: %w", err)
 	}
-	// The ticket is missing when the request's current display id has no live row.
-	var one int
-	err = s.readDB.QueryRowContext(ctx, `SELECT 1 FROM sync_events e JOIN nodes n ON n.id = e.node_id AND n.deleted_at IS NULL
-		WHERE e.event_id = ?`, j.ID).Scan(&one)
-	j.TicketMissing = errors.Is(err, sql.ErrNoRows)
-	if err != nil && !j.TicketMissing {
+	return nil
+}
+
+// A missing live node is a presentation fact. A missing request mapping
+// or an unreadable display path is not a valid card.
+func readDecisionTicket(ctx context.Context, tx *sql.Tx, j *DecisionJournal) error {
+	err := tx.QueryRowContext(ctx, `SELECT e.node_id, n.id IS NULL
+		FROM decision_index i JOIN sync_events e ON e.event_id = i.decision_id
+		LEFT JOIN nodes n ON n.id = e.node_id AND n.deleted_at IS NULL
+		WHERE i.decision_id = ?`, j.ID).Scan(&j.NodeID, &j.TicketMissing)
+	if err != nil {
 		return fmt.Errorf("read decision ticket: %w", err)
+	}
+	if j.NodeID == "" {
+		return errors.New("read decision ticket: empty display path")
 	}
 	return nil
 }

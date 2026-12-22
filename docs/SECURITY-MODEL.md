@@ -79,6 +79,19 @@ If the hub is wiped, every CLI keeps its local SQLite intact. If a CLI's SQLite 
 
 ---
 
+## Decisions REST surface (MTIX-219.18, ADR-008 section 6)
+
+`mtix serve` answers list and show of `/api/v1/decisions` and refuses every change.
+
+- **Changes are off.** Serve hands the REST layer a reader only, so the change routes answer `503 DECISIONS_UNAVAILABLE` before any credential or body is read. A caller cannot prove who it is before web sessions land (MTIX-219.19), and a raise, an outcome or a withdrawal would be recorded under whatever name it gave.
+- **Loopback only, reads included.** A request is refused with `NOT_LOOPBACK` unless the listen address and the TCP peer are both loopback. The peer is the socket peer, never a forwarded header. ADR-008 section 6.1 asks this of changes. Reads follow the same rule because the bearer token of a network bind is one shared secret over plain HTTP and names no reader.
+- **Who can read on loopback.** Any process on the same machine, whatever user runs it. There is no credential on a loopback bind.
+- **Origin.** An `Origin` that is present must be exactly the server's own scheme, host and port, with the loopback aliases of that port; a page served from another local port is refused with `ORIGIN_MISMATCH`. An absent `Origin` is accepted for reads, because browsers send none on a same-origin GET. No decisions response carries a CORS header, so a page of another origin cannot read one.
+
+The rules for the session and front-end routes are in the code and tested, but no server turns them on yet.
+
+---
+
 ## Sync hub trust model (FR-18)
 
 The sync hub is a replication mechanism, not a canonical store. Events flow CLI → hub → other CLIs. Convergence is by deterministic LWW at apply time, not by hub authority.

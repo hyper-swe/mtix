@@ -38,6 +38,13 @@ const (
 	DecisionOpen       DecisionState = "open"
 )
 
+// DecisionStates lists every card state, in fold priority order. A caller that
+// checks a state a person or a program sent uses this list (ADR-008 section 3.4).
+func DecisionStates() []DecisionState {
+	return []DecisionState{DecisionInvalid, DecisionApplied, DecisionWithdrawn, DecisionSuperseded,
+		DecisionConflicted, DecisionAnswered, DecisionOpen}
+}
+
 // DecisionFoldCard (ADR-008 §3.4, MTIX-219 decisions feature) holds the derived state and fold flags of one canonical
 // request. IDs refer to canonical events. Viewer flags are computed elsewhere.
 type DecisionFoldCard struct {

@@ -5,6 +5,7 @@ package main
 
 import (
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -97,7 +98,30 @@ func serveServices() mtixhttp.Services {
 func newServeServer(services mtixhttp.Services, cfg mtixhttp.ServerConfig, clock func() time.Time) *mtixhttp.Server {
 	srv := mtixhttp.NewServer(services, app.logger, cfg, clock)
 	srv.SetAddressedSendHook(inProcessAddressedSendHook())
+	wireDecisionReader(srv, clock)
 	return srv
+}
+
+// wireDecisionReader serves list and show of /api/v1/decisions from the
+// decision service of this board (ADR-008 section 9.2, MTIX-219.18). It hands
+// the server a reader only: every change route answers 503 until serve can
+// bind a caller's identity (MTIX-219.19). Without a service all decisions
+// routes answer 503 and serve still starts.
+func wireDecisionReader(srv *mtixhttp.Server, clock func() time.Time) {
+	store := app.store
+	if store == nil {
+		return
+	}
+	logger := app.logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	svc, err := service.NewDecisionService(service.NewSQLiteDecisionStore(store), service.DecisionConfig{Now: clock, Logger: logger})
+	if err != nil {
+		logger.Warn("decisions REST routes are off", "error", err)
+		return
+	}
+	srv.SetDecisionReader(svc, mtixhttp.DecisionRESTConfig{})
 }
 
 // serveConfig builds the HTTP server configuration for `mtix serve`,

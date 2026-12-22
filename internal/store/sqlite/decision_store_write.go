@@ -37,6 +37,7 @@ type DecisionCommentBuilt struct {
 // ticket for a raise; Target names the request for every other kind. Build
 // runs inside the transaction and must not call the store.
 type DecisionCommentWrite struct {
+	CheckRequest                 func(author, node, body string) error
 	TicketID, Target, Author, To string
 	Hop                          int64
 	AckAgent, AckEvent           string
@@ -84,6 +85,19 @@ func (s *Store) WriteDecisionComment(ctx context.Context, w DecisionCommentWrite
 }
 
 func (s *Store) writeDecisionTx(ctx context.Context, tx *sql.Tx, node string, w DecisionCommentWrite) (DecisionCommentResult, error) {
+	if w.CheckRequest != nil {
+		var author, path, body string
+		err := tx.QueryRowContext(ctx, "SELECT author_id, node_id, payload FROM sync_events WHERE event_id=?", w.Target).Scan(&author, &path, &body)
+		if err != nil {
+			return DecisionCommentResult{}, fmt.Errorf("look again: read confirmed request: %w", err)
+		}
+		if path != node {
+			return DecisionCommentResult{}, errors.New("decision ticket changed; look again before answering")
+		}
+		if err := w.CheckRequest(author, path, body); err != nil {
+			return DecisionCommentResult{}, err
+		}
+	}
 	var b DecisionCommentBuild
 	var err error
 	if w.TicketID != "" {

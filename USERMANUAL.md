@@ -13,6 +13,7 @@ A complete guide to using mtix for hierarchical task management.
 ## Table of Contents
 
 - [Health checks](#health-checks)
+- [Decisions](#decisions)
 
 1. [Getting Started](#getting-started)
 2. [Project Initialization](#project-initialization)
@@ -1109,6 +1110,52 @@ The guarantee covers the journal of one store (`.mtix/data/mtix.db`). Its exact 
 To audit what was addressed to an agent and when it was acknowledged, run `mtix inbox --agent <agent-id> --history` (add `--json` for machine output). It lists every event ever addressed to the agent, oldest first, as `unacked`, `acked at <time>`, or `acked through a watermark (time not kept)`: `mtix inbox ack --through` removes the per-event acknowledgement rows at or below the watermark, so those events keep no individual time. History is read-only: it acknowledges nothing, moves no cursor, skips automatic board import and makes no hub contact. It cannot be combined with `--wait`, `--format`, `--count` or `--all`.
 
 For a raw read-only query, the same facts are in `sync_events` (`op_type = 'comment'` and `json_extract(payload, '$.to') = '<agent-id>'`), `inbox_deliveries`, `agent_inbox_ack` (`acked_at`) and `agent_inbox_cursor`; prefer the command.
+
+## Decisions
+
+A decision is a question an agent asks a person (or another agent) and waits on. It is a comment on a ticket, so it syncs like any other and lands in the addressee's inbox. Ids look like `d-7f3a91c2` (`d-` and the first 8 hex characters of the SHA-256 of the request event id). `mtix decisions` gives one place to see and answer them.
+
+```
+mtix decisions list                    # open decisions addressed to you
+mtix decisions show d-7f3a91c2         # one card: question, options, answers, outcome
+mtix decisions answer d-7f3a91c2 --option approve
+```
+
+Identity is `--as <id>`, else `MTIX_AUTHOR_ID`, else the `author_id` config key. Every subcommand takes `--json`; stored text is printed exactly in JSON and with control, escape and bidirectional characters stripped in text output.
+
+### Listing and showing
+
+`list` shows open, answered and conflicted decisions addressed to you, conflicted and overdue first, then oldest. `--all` drops the addressee filter, `--to <id>` names another addressee, `--state`, `--key`, `--category` and `--since <24h|RFC 3339>` filter further, `--closed-unacked` shows decisions that closed without your answer and that you have not acknowledged, and `--count` prints only the number. Set-aside decisions are hidden and counted in the footer. `list --json` is `{items, next_cursor, now, synced_at, viewer, legacy}`; `legacy` is empty in this release and `synced_at` is null because the list reads the local store.
+
+`show` accepts the short id, a unique prefix of it, or the full event id. An ambiguous prefix is an error that lists the candidates. `show --json` is the `mtix.decision/1` card, including `answers` (id, option, input value, note, decider, channel, time and status `pinned`, `agreeing`, `conflicting` or `refused`), `flags`, `view_flags` and the timeline.
+
+### Answering
+
+`answer` needs the full short id or full event id (a prefix is refused). Only the addressee or a listed answerer may answer, never the asker. With stdin, stdout and stderr on terminals and no agent-session marker you are asked `Send answer as <you> (user, cli-tty, declared)? [y/N]`; the prompt repeats the short id, the question and the asker, then shows the option, input value, note and opened links. Type `y` or `yes` and press Return. If the request has changed, review it again. That is a person's answer and records declared evidence: ancestor process names, the terminal session id and the markers that were unset. Anywhere else the answer is refused with a stable error code: no flag turns a non-terminal answer into a person's answer. `--yes` sends an agent answer without a prompt and works only when the decision is `answerable_by: any`. Options: `--option`, `--input-value`, `--note`, `--opened-link <n>` and `--request-key`. Repeating the same answer is idempotent. Reusing your answer request key on this card returns the first result even when the values differ. Text output identifies the stored answer. Use a new key for a new answer; while the card is answered a different answer from you gets `CONFLICT`.
+
+With `--json`, a refusal leaves stdout empty and writes a cleaned error to stderr with exit code 1 (3 for disk full, 4 for database corruption).
+
+### Raising
+
+```
+mtix decisions raise MTIX-188 --to founder \
+  --question "Drop the legacy relay format in 0.7.0?" \
+  --option drop="Remove the reader|Old relays stop syncing" \
+  --option keep="Keep the reader|One more release of dual code" \
+  --recommend keep --reason "two boards still use it"
+```
+
+`--option id="label|consequence"` repeats; a trailing `!` on the id makes a note required. `--input id=type[:required]` gives an option an input. Also `--link`, `--link-required`, `--link-open`, `--context`, `--context-file`, `--deadline`, `--answerable-by user|any`, `--answerer`, `--key` (raising again with the same key replaces the earlier card; an identical card is a no-op), `--category`, `--source k=v`. `--requires-outcome=false` warns: no outcome is expected, so the card never reaches `applied`.
+
+### Reporting the outcome, withdrawing and acknowledging
+
+Only the asker writes `outcome` and `withdraw`. `outcome <id> --applied` (optionally `--answer`, `--resolve-conflict <answer-id>` and `--receipt-ledger/-run/-seq/-hash/-kind/-at`) or `--refused --text "why" [--code c] [--seen id]`. `withdraw <id> --reason-code <code> [--reason text]`; `--answered-elsewhere` also needs `--elsewhere-channel` and `--elsewhere-decider user|agent`. `ack-closed <id>`, `ack-attention <id>` and `set-aside <id>` record a local, presentation-only acknowledgement for your identity; they never change a decision and never sync. `reindex` rebuilds the local decision index from the journal.
+
+### Known limits
+
+- A receipt `--receipt-seq 0` is dropped from the wire because the field is omitted when zero (tracked as MTIX-219.33).
+- `--legacy` listing and bulk `ack-closed --before` are not part of this release.
+- The decisions config keys (answer identity, raise rate limit, link policy, refusal limit) are not yet registered; their defaults apply.
 
 ## Search and Queries
 

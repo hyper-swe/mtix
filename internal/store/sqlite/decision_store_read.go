@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/hyper-swe/mtix/internal/model"
@@ -40,6 +41,7 @@ type DecisionAckRow struct {
 // DecisionJournal is everything the service folds for one request: the
 // request first, then every event naming it, plus local presentation facts.
 type DecisionJournal struct {
+	RequestBody   string // original comment payload for the write-time check
 	NodeID        string
 	ID            string
 	Events        []DecisionJournalEvent
@@ -65,24 +67,43 @@ func parseDecisionTime(s string) (time.Time, error) {
 	return t.UTC(), nil
 }
 
-// ResolveDecisionRef maps a full id, a short id (d-xxxxxxxx) or an id prefix
-// of at least 8 characters to one request id.
+// maxDecisionCandidates bounds the candidates an ambiguous reference lists.
+const maxDecisionCandidates = 5
+
+// DecisionAmbiguousError is ErrDecisionAmbiguous plus candidate labels.
+// ShortIDs contains full event ids where a short id cannot distinguish cards.
+type DecisionAmbiguousError struct{ ShortIDs []string }
+
+func (e *DecisionAmbiguousError) Error() string {
+	return ErrDecisionAmbiguous.Error() + ": " + strings.Join(e.ShortIDs, ", ")
+}
+
+// Unwrap makes errors.Is(err, ErrDecisionAmbiguous) and
+// errors.Is(err, model.ErrInvalidInput) true.
+func (e *DecisionAmbiguousError) Unwrap() error { return ErrDecisionAmbiguous }
+
+// ResolveDecisionRef maps a full id, a short id (d-xxxxxxxx), an id prefix of
+// at least 8 characters or a short-id prefix (d- and at least one more
+// character) to one request id. Only an exact full event id always wins.
 func (s *Store) ResolveDecisionRef(ctx context.Context, ref string) (string, error) {
 	// substr avoids LIKE wildcards in a user-supplied prefix.
-	rows, err := s.readDB.QueryContext(ctx, `SELECT decision_id FROM decision_index
-		WHERE decision_id = ?1 OR short_id = ?1 OR (length(?1) >= 8 AND substr(decision_id, 1, length(?1)) = ?1)
-		LIMIT 2`, ref)
+	rows, err := s.readDB.QueryContext(ctx, `SELECT decision_id, short_id FROM decision_index
+		WHERE decision_id = ?1 OR short_id = ?1
+		   OR (length(?1) >= 8 AND substr(decision_id, 1, length(?1)) = ?1)
+		   OR (length(?1) >= 3 AND substr(?1, 1, 2) = 'd-' AND substr(short_id, 1, length(?1)) = ?1)
+		ORDER BY (decision_id = ?1) DESC, (short_id = ?1) DESC, decision_id
+		LIMIT ?2`, ref, maxDecisionCandidates+1)
 	if err != nil {
 		return "", s.decisionReadErr("resolve decision", err)
 	}
 	defer func() { _ = rows.Close() }()
-	var ids []string
+	var ids, shorts []string
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		var id, short string
+		if err := rows.Scan(&id, &short); err != nil {
 			return "", fmt.Errorf("scan decision id: %w", err)
 		}
-		ids = append(ids, id)
+		ids, shorts = append(ids, id), append(shorts, short)
 	}
 	if err := rows.Err(); err != nil {
 		return "", fmt.Errorf("resolve decision: %w", err)
@@ -93,7 +114,23 @@ func (s *Store) ResolveDecisionRef(ctx context.Context, ref string) (string, err
 	case 1:
 		return ids[0], nil
 	}
-	return "", ErrDecisionAmbiguous
+	if ids[0] == ref || (shorts[0] == ref && shorts[1] != ref) {
+		return ids[0], nil
+	}
+	// An unseen candidate may share any of the visible labels.
+	if len(ids) > maxDecisionCandidates {
+		return "", &DecisionAmbiguousError{ShortIDs: ids[:maxDecisionCandidates]}
+	}
+	counts := make(map[string]int)
+	for _, label := range shorts {
+		counts[label]++
+	}
+	for i, label := range shorts {
+		if counts[label] > 1 {
+			shorts[i] = ids[i]
+		}
+	}
+	return "", &DecisionAmbiguousError{ShortIDs: shorts}
 }
 
 // decisionReadErr hides the missing-table case of a store that has no decisions yet.
@@ -169,6 +206,9 @@ func readDecisionEvents(ctx context.Context, tx *sql.Tx, j *DecisionJournal) err
 		}
 		if json.Unmarshal([]byte(payload), &body) != nil || len(body.Decision) == 0 {
 			continue // not a decision comment; the fold never sees it
+		}
+		if e.EventID == j.ID {
+			j.RequestBody = payload
 		}
 		e.To, e.Decision = body.To, body.Decision
 		j.Events = append(j.Events, e)

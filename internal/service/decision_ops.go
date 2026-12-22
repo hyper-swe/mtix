@@ -23,6 +23,7 @@ type RaiseRequest struct {
 
 // AnswerRequest is the input of DecisionService.Answer.
 type AnswerRequest struct {
+	Confirmed               *DecisionView // optional prompt snapshot, never part of the wire payload
 	Ref, Author, RequestKey string
 	Answer                  model.DecisionAnswer
 }

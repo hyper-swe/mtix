@@ -30,6 +30,7 @@ prompt chain propagation, and multi-agent orchestration.
 - `context <id>` — Show assembled context chain for a node
 - `create <title>` — Create a new node
 - `daemon` — Run this host's event dispatcher: pull from the hub (if configured), then fire hooks — continuously (FR-20)
+- `decisions` — List, answer and raise decisions
 - `decompose <parent-id> [title1 title2...]` — Create multiple children under a node atomically
 - `defer <id>` — Defer a node until a specified time
 - `delete <id>` — Soft-delete a node
@@ -643,6 +644,333 @@ Stop the daemon service; it stays stopped until start (--listener: end the detac
 **Usage:** `uninstall`
 
 End and unregister the daemon service and remove its unit file
+---
+
+## decisions
+
+**Usage:** `decisions`
+
+List, answer and raise decisions
+
+The Decisions view: one place to see and answer every pending decision.
+
+A decision is a question an agent asks a person (or another agent) and waits
+on. It is a comment on a ticket, so it syncs like any other and lands in the
+addressee's inbox. Ids look like d-7f3a91c2; reads accept a unique prefix of
+the full id, but 'answer' needs the full short id (d- and 8 hex characters).
+
+Who answers: only the addressee or a listed answerer, never the asker. A
+person answers at a terminal with no agent-harness session marker, after a
+[y/N] confirmation that repeats the question and the asker. --yes sends the
+answer as an agent and works only when the decision is answerable_by any.
+
+Identity is --as <id>, else your author id (MTIX_AUTHOR_ID or
+'mtix config set author_id <id>'). Use --json for the stable machine shape.
+
+### Subcommands
+
+- `ack-attention <id>` — Acknowledge one decision that needs attention
+- `ack-closed <id>` — Acknowledge one closed decision you did not answer
+- `answer <id>` — Answer a decision
+- `list` — List open decisions addressed to you
+- `outcome <id> (--applied | --refused --text <why>) [flags]` — Report what the asker did with an answer (asker only)
+- `raise <ticket> --to <id> --question <text> [flags]` — Raise a decision on a ticket
+- `reindex` — Rebuild the local decision index from the journal
+- `set-aside <id>` — Set one decision aside (local, presentation only)
+- `show <id>` — Show one decision
+- `withdraw <id> --reason-code <code> [--reason <text>]` — Withdraw a decision you raised (asker only)
+---
+
+## ack-attention
+
+**Usage:** `ack-attention <id>`
+
+Acknowledge one decision that needs attention
+
+Acknowledge one decision that needs attention.
+
+The acknowledgement is local to this machine and to the identity you act as
+(--as, else your author id). It hides the card from your attention lists until
+a new event arrives on it. It never changes the decision or reaches other
+machines. Bulk acknowledgement is not part of this command.
+---
+
+## ack-closed
+
+**Usage:** `ack-closed <id>`
+
+Acknowledge one closed decision you did not answer
+
+Acknowledge one closed decision you did not answer.
+
+The acknowledgement is local to this machine and to the identity you act as
+(--as, else your author id). It hides the card from your attention lists until
+a new event arrives on it. It never changes the decision or reaches other
+machines. Bulk acknowledgement is not part of this command.
+---
+
+## answer
+
+**Usage:** `answer <id>`
+
+Answer a decision
+
+Answer a decision as the addressee (or a listed answerer; never the asker).
+
+<id> must be the full short id (d-7f3a91c2) or the full event id: a prefix is
+not accepted here. At a terminal with no agent-harness session marker you are
+asked to confirm on a terminal (stdin, stdout and stderr). Check the question,
+asker, option, input value, note and opened links, then enter y or yes and press
+Return. If the request changed, look again before answering.
+That is a person's answer (channel cli-tty) and records declared evidence: the
+ancestor process names, the terminal session id and the markers that were
+unset. Anywhere else (a pipe, an agent session) the answer is refused, because
+no flag turns a non-terminal answer into a person's answer.
+
+--yes sends the answer without a prompt as an AGENT answer (channel cli). It
+works only when the decision is answerable_by any.
+
+Repeating the same answer is idempotent; a different answer after yours is
+refused (CONFLICT) while answered. Reusing a request key returns the earlier
+result, not a new answer, even if the supplied values differ.
+
+  --option <id>        the option you choose
+  --input-value <v>    the value for an option that takes input
+  --note <text>        your note (required by some options and free-text asks)
+  --opened-link <n>    declare that you opened link n (0-based, as listed by
+                       'show'), for links marked open before answering
+  --request-key <k>    your own retry key (default: a fresh one)
+
+### Flags
+
+| Flag | Short | Description | Default |
+|------|-------|-------------|---------|
+| `--input-value` |  | The value for an option that takes input |  |
+| `--note` |  | Your note |  |
+| `--opened-link` |  | Declare that you opened link <n> (0-based) | [] |
+| `--option` |  | The option you choose |  |
+| `--request-key` |  | Your retry key (default: a fresh one) |  |
+| `--yes` |  | Send as an agent answer without a prompt (answerable_by any only) | false |
+---
+
+## list
+
+**Usage:** `list`
+
+List open decisions addressed to you
+
+List decisions. By default: open, answered and conflicted decisions addressed to
+you, with overdue and conflicted ones first, then the oldest.
+
+  --all              every addressee, not only you
+  --to <id>          decisions addressed to <id>
+  --state <state>    only this state (open, answered, conflicted, applied,
+                     withdrawn, superseded, invalid); closed states are
+                     hidden unless named
+  --key <key>        only the cards raised with this key
+  --category <name>  only this category
+  --since <when>     raised since a duration ago (24h) or an RFC 3339 time
+  --closed-unacked   decisions that closed without your answer and that you
+                     have not acknowledged (mtix decisions ack-closed <id>)
+  --count            print only the number of matching decisions
+
+Set-aside decisions are hidden and counted in the footer.
+
+### Flags
+
+| Flag | Short | Description | Default |
+|------|-------|-------------|---------|
+| `--all` |  | Every addressee, not only you | false |
+| `--category` |  | Only this category |  |
+| `--closed-unacked` |  | Closed without your answer and not yet acknowledged | false |
+| `--count` |  | Print only the number of matching decisions | false |
+| `--key` |  | Only cards raised with this key |  |
+| `--since` |  | Raised since a duration ago (24h) or an RFC 3339 time |  |
+| `--state` |  | Only this state (open, answered, conflicted, applied, withdrawn, superseded, invalid) |  |
+| `--to` |  | Only decisions addressed to this id |  |
+---
+
+## outcome
+
+**Usage:** `outcome <id> (--applied | --refused --text <why>) [flags]`
+
+Report what the asker did with an answer (asker only)
+
+Report the outcome of an answer. Only the asker may write one.
+
+  --applied                 you acted on the answer
+  --refused --text <why>    you could not act on it; --code <id> is an
+                            optional machine code. The text is kept verbatim.
+  --answer <id>             the answer this is about (a unique prefix of its
+                            event id, as listed by 'show'); default: the
+                            pinned answer, or the only answer
+  --resolve-conflict <id>   when answers conflict, apply the chosen one; the
+                            choice is recorded as the outcome's answer
+  --seen <id>               an answer you saw before refusing (repeat;
+                            default: the refused answer)
+  --receipt-ledger/-run/-seq/-hash/-kind/-at   optional proof of what you did
+  --request-key <k>         your retry key (default: a fresh one)
+
+Applying the same answer again is idempotent.
+
+### Flags
+
+| Flag | Short | Description | Default |
+|------|-------|-------------|---------|
+| `--answer` |  | The answer this outcome is about (event id or unique prefix) |  |
+| `--applied` |  | You acted on the answer | false |
+| `--code` |  | With --refused: a machine code |  |
+| `--receipt-at` |  | Receipt: time (RFC 3339) |  |
+| `--receipt-hash` |  | Receipt: hash |  |
+| `--receipt-kind` |  | Receipt: kind |  |
+| `--receipt-ledger` |  | Receipt: ledger name |  |
+| `--receipt-run` |  | Receipt: run id |  |
+| `--receipt-seq` |  | Receipt: sequence number | 0 |
+| `--refused` |  | You could not act on the answer | false |
+| `--request-key` |  | Your retry key (default: a fresh one) |  |
+| `--resolve-conflict` |  | Apply this answer when answers conflict |  |
+| `--seen` |  | With --refused: an answer you saw (repeat) | [] |
+| `--text` |  | With --refused: why (kept verbatim) |  |
+---
+
+## raise
+
+**Usage:** `raise <ticket> --to <id> --question <text> [flags]`
+
+Raise a decision on a ticket
+
+Raise a decision: ask <id> a question about a ticket and wait for the answer.
+
+The request is a comment on the ticket, addressed to --to, so it lands in that
+agent's or person's inbox. The answer arrives in YOUR inbox. mtix fills in the
+ticket chain itself; you never supply it.
+
+  --option id="label|consequence"   an option (repeat). A trailing ! on the id
+                                    (id!="...") makes a note required.
+  --input id=type[:required]        the option takes input of this type
+  --recommend id --reason "..."     your recommendation
+  --link kind=url                   a link (repeat)
+  --link-required kind=url          a link the answerer must have
+  --link-open kind=url              a required link that must be opened before
+                                    answering
+  --context "..." | --context-file f  background for the answerer
+  --deadline <RFC 3339>             when you need the answer
+  --answerable-by user|any          user (default): only a person at a
+                                    terminal may answer; any: an agent may
+  --answerer <id>                   another id allowed to answer (repeat)
+  --key <key>                       raising again with the same key replaces
+                                    the earlier card (an identical card is a
+                                    no-op)
+  --category <name>  --source k=v   labels (source repeats)
+  --requires-outcome=false          do not expect an outcome report; the card
+                                    then never reaches APPLIED (warns)
+  --request-key <k>                 your retry key (default: a fresh one)
+
+Example:
+  mtix decisions raise MTIX-188 --to founder \
+    --question "Drop the legacy relay format in 0.7.0?" \
+    --option drop="Remove the reader|Old relays stop syncing" \
+    --option keep="Keep the reader|One more release of dual code" \
+    --recommend keep --reason "two boards still use it"
+
+### Flags
+
+| Flag | Short | Description | Default |
+|------|-------|-------------|---------|
+| `--answerable-by` |  | user (default) or any |  |
+| `--answerer` |  | Another id allowed to answer | [] |
+| `--category` |  | A category label |  |
+| `--context` |  | Background for the answerer |  |
+| `--context-file` |  | Read the background from a file |  |
+| `--deadline` |  | When you need the answer (RFC 3339) |  |
+| `--input` |  | An option's input: id=type[:required] | [] |
+| `--key` |  | Raising again with this key replaces the earlier card |  |
+| `--link` |  | A link: kind=url | [] |
+| `--link-open` |  | A link to open before answering: kind=url | [] |
+| `--link-required` |  | A required link: kind=url | [] |
+| `--option` |  | An option: id="label|consequence" (id! makes a note required) | [] |
+| `--question` |  | The question |  |
+| `--reason` |  | Why you recommend it |  |
+| `--recommend` |  | The option you recommend |  |
+| `--request-key` |  | Your retry key (default: a fresh one) |  |
+| `--requires-outcome` |  | Expect an outcome report (false: the card never reaches APPLIED) | true |
+| `--source` |  | A source label: k=v | [] |
+| `--to` |  | Who must answer (an agent or person id) |  |
+---
+
+## reindex
+
+**Usage:** `reindex`
+
+Rebuild the local decision index from the journal
+
+Rebuild the local decision index (decision_index and its helper tables) from
+the synced journal. The index is derived data and never synced: rebuilding it
+changes no decision. Use it after restoring a database, or when 'list' and
+'show' disagree with what the journal holds. Local acknowledgements and the
+record of what you answered on this machine are kept.
+---
+
+## set-aside
+
+**Usage:** `set-aside <id>`
+
+Set one decision aside (local, presentation only)
+
+Set one decision aside (local, presentation only).
+
+The acknowledgement is local to this machine and to the identity you act as
+(--as, else your author id). It hides the card from your attention lists until
+a new event arrives on it. It never changes the decision or reaches other
+machines. Bulk acknowledgement is not part of this command.
+---
+
+## show
+
+**Usage:** `show <id>`
+
+Show one decision
+
+Show one decision: question, who asked and who may answer, options, links,
+answers, outcome and presentation flags. <id> is a short id (d-7f3a91c2), a
+unique prefix of it, or the full event id; an ambiguous prefix lists the
+candidates. --json prints the mtix.decision/1 card with the full timeline.
+---
+
+## withdraw
+
+**Usage:** `withdraw <id> --reason-code <code> [--reason <text>]`
+
+Withdraw a decision you raised (asker only)
+
+Withdraw a decision you raised. Only the asker may withdraw; repeating a
+withdraw is idempotent.
+
+  --reason-code <code>      why, as a short code (for example no_longer_needed)
+  --reason <text>           why, in words
+  --answered-elsewhere      you got the answer outside mtix: also give
+                            --elsewhere-channel <name> and
+                            --elsewhere-decider user|agent (a --receipt-* proof
+                            is optional); allowed while the card is open or
+                            conflicted
+  --request-key <k>         your retry key (default: a fresh one)
+
+### Flags
+
+| Flag | Short | Description | Default |
+|------|-------|-------------|---------|
+| `--answered-elsewhere` |  | You got the answer outside mtix | false |
+| `--elsewhere-channel` |  | With --answered-elsewhere: where the answer came from |  |
+| `--elsewhere-decider` |  | With --answered-elsewhere: user or agent |  |
+| `--reason` |  | Why, in words |  |
+| `--reason-code` |  | Why, as a short code |  |
+| `--receipt-at` |  | Receipt: time (RFC 3339) |  |
+| `--receipt-hash` |  | Receipt: hash |  |
+| `--receipt-kind` |  | Receipt: kind |  |
+| `--receipt-ledger` |  | Receipt: ledger name |  |
+| `--receipt-run` |  | Receipt: run id |  |
+| `--receipt-seq` |  | Receipt: sequence number | 0 |
+| `--request-key` |  | Your retry key (default: a fresh one) |  |
 ---
 
 ## decompose

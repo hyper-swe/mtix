@@ -28,6 +28,10 @@ var _ DecisionStore = (*SQLiteDecisionStore)(nil)
 func mapSQLiteDecisionErr(err error) error {
 	switch {
 	case errors.Is(err, sqlite.ErrDecisionAmbiguous):
+		var amb *sqlite.DecisionAmbiguousError
+		if errors.As(err, &amb) {
+			return &AmbiguousDecisionError{ShortIDs: amb.ShortIDs}
+		}
 		return ErrDecisionAmbiguous
 	case errors.Is(err, model.ErrNotFound):
 		return fmt.Errorf("%w: %w", ErrDecisionNotFound, err)
@@ -47,7 +51,7 @@ func (a *SQLiteDecisionStore) LoadDecision(ctx context.Context, id string) (Deci
 	if err != nil {
 		return DecisionRecord{}, mapSQLiteDecisionErr(err)
 	}
-	rec := DecisionRecord{ID: id, NodeID: j.NodeID, LocalWrites: j.LocalWrites, FirstSeen: j.FirstSeen, DeleteSeen: j.DeleteSeen,
+	rec := DecisionRecord{requestBody: j.RequestBody, ID: id, NodeID: j.NodeID, LocalWrites: j.LocalWrites, FirstSeen: j.FirstSeen, DeleteSeen: j.DeleteSeen,
 		BaselineAt: j.BaselineAt, Rebuilding: j.Rebuilding, TicketMissing: j.TicketMissing}
 	for _, e := range j.Events {
 		d, derr := model.DecodeDecision(e.Decision, e.Author, false)
@@ -96,7 +100,7 @@ func (a *SQLiteDecisionStore) RecordDecisionAck(ctx context.Context, id, by, kin
 func (a *SQLiteDecisionStore) WriteDecision(ctx context.Context, w DecisionWrite) (DecisionWriteResult, error) {
 	res, err := a.st.WriteDecisionComment(ctx, sqlite.DecisionCommentWrite{
 		TicketID: w.TicketID, Target: w.Target, Author: w.Author, To: w.To, Hop: w.Hop,
-		AckAgent: w.AckAgent, AckEvent: w.AckEvent,
+		CheckRequest: w.CheckRequest, AckAgent: w.AckAgent, AckEvent: w.AckEvent,
 		Build: func(b sqlite.DecisionCommentBuild) (sqlite.DecisionCommentBuilt, error) {
 			deletes := make([]DecisionDelete, 0, len(b.Deletes))
 			for _, d := range b.Deletes {

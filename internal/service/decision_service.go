@@ -16,11 +16,12 @@ import (
 // DecisionRecord is every journal event of one request: the request first,
 // then every event whose target is the request (ADR-008 section 3.3).
 type DecisionRecord struct {
-	NodeID  string
-	ID      string
-	Events  []DecisionFoldEvent
-	Deletes []DecisionDelete
-	Acks    []DecisionAck
+	requestBody string
+	NodeID      string
+	ID          string
+	Events      []DecisionFoldEvent
+	Deletes     []DecisionDelete
+	Acks        []DecisionAck
 	// Local presentation facts (never part of the fold, ADR-008 section 3.3).
 	LocalWrites   map[string]string    // event id -> written_as (decision_local_writes)
 	FirstSeen     map[string]time.Time // event id -> decision_first_seen.seen_at
@@ -61,14 +62,15 @@ type DecisionBuilt struct {
 // DecisionWrite asks the store to insert one addressed comment, its
 // decision_local_writes row and the optional inbox ack in one transaction.
 type DecisionWrite struct {
-	TicketID   string // raise: the related ticket's display id
-	Target     string // other kinds: the request event id
-	Author, To string
-	Hop        int64
-	At         time.Time
-	AckAgent   string // acknowledge AckEvent in this agent's inbox, same tx
-	AckEvent   string
-	Build      func(DecisionBuild) (DecisionBuilt, error)
+	CheckRequest func(author, node, body string) error
+	TicketID     string // raise: the related ticket's display id
+	Target       string // other kinds: the request event id
+	Author, To   string
+	Hop          int64
+	At           time.Time
+	AckAgent     string // acknowledge AckEvent in this agent's inbox, same tx
+	AckEvent     string
+	Build        func(DecisionBuild) (DecisionBuilt, error)
 }
 
 // DecisionWriteResult names the stored (or already existing) event.
@@ -144,6 +146,7 @@ func (s *DecisionService) hop(to string) int64 {
 
 // DecisionView is the show/list shape: fold result plus presentation flags.
 type DecisionView struct {
+	requestBody            string
 	NodeID                 string
 	ID, ShortID, Asker, To string
 	Request                *model.DecisionRequest
@@ -161,8 +164,16 @@ type DecisionPage struct {
 	Next  string
 }
 
+// AnswerRepeat describes the stored event matched on an answer retry or
+// duplicate. It is local result data, not part of the mutation response.
+type AnswerRepeat struct {
+	Event                DecisionFoldEvent
+	KeyReplay, Different bool
+}
+
 // DecisionResult reports one mutation.
 type DecisionResult struct {
+	Repeat     *AnswerRepeat `json:"-"`
 	EventID    string
 	DecisionID string
 	State      DecisionState

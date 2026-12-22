@@ -345,6 +345,21 @@ but rejects `PROJ-10` and `PROJ-10.2`. Omitted or empty `under` accepts every no
 A non-empty `events` whitelist must also match; an omitted or empty `events`
 list accepts every event type.
 
+## Decisions
+
+<!-- AUTO-GENERATED: DECISIONS -->
+A decision is a question you ask a person (or another agent) and wait on. It is a comment on a ticket, so it syncs like any other and lands in the addressee's inbox; the answer lands in yours. Ids look like `d-7f3a91c2`.
+
+- Ask: `mtix decisions raise <ticket> --to <id> --question "..." --option id="label|consequence" ...` (`id!=` makes a note required; `--input id=type[:required]`; `--recommend`, `--link`, `--deadline`, `--answerable-by user|any`). Raising again with the same `--key` replaces the earlier card. Pass `--requires-outcome=false` only for a question with no follow-up: that card never reaches `applied`.
+- Wait: the answer arrives with `mtix inbox`. `mtix decisions show <id> --json` is the exact card (state, `answers`, flags, timeline). `list --json` is the envelope `items`, `next_cursor`, `now`, `synced_at`, `viewer`, `legacy`.
+- Close the loop (asker only): `mtix decisions outcome <id> --applied [--receipt-ledger ...]` or `--refused --text "why"`; `--resolve-conflict <answer-id>` applies one of conflicting answers. `mtix decisions withdraw <id> --reason-code <code>` retracts a card.
+- Answer (addressee or a listed answerer, never the asker): `mtix decisions answer <full short id> --option <id> [--input-value ...] [--note ...]`. Use the complete short or event id. A person needs terminal input, output and error streams and no agent-session marker. Check the question, asker, option, input, note and opened links, then enter `y` or `yes` and press Return. If the request changes, check it again. As an agent you cannot answer a `user` decision: no flag changes that. `--yes` sends an agent answer and works only when the card is `answerable_by: any`. Never type `y` for a person; tell your operator to run the command.
+- Reusing `--request-key` on the same answer command returns the first result even if the values differ. Check the stored event; use a new key for a new answer. With `--json`, a refusal leaves stdout empty and writes a cleaned error to stderr with exit code 1 (3 for disk full, 4 for database corruption).
+- Know the limits: a unique prefix works for `show`, but `answer` needs the full `d-` plus 8 hex characters. `--receipt-seq 0` is dropped from the wire (known limit, MTIX-219.33). `--legacy` listing and bulk `ack-closed --before` are not in this release.
+- Local presentation only: `ack-closed <id>`, `ack-attention <id>`, `set-aside <id>`; `mtix decisions reindex` rebuilds the derived index.
+- Errors carry stable codes (`NOT_FOUND`, `AMBIGUOUS_ID`, `INPUT_REQUIRED`, `CONFLICT`, `FORBIDDEN_SELF_ANSWER`, `NOT_AN_ANSWERER`, `NOT_ASKER`, `IDENTITY_REQUIRED`, ...). Identity is `--as <id>`, else `MTIX_AUTHOR_ID` or `author_id`.
+<!-- END AUTO-GENERATED -->
+
 ## Sync
 
 <!-- AUTO-GENERATED: SYNC -->

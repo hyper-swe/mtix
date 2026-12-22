@@ -107,7 +107,7 @@ func mapDecisionStoreErr(err error, what string) error {
 	case errors.Is(err, ErrDecisionNotFound):
 		return decisionFail(DecisionNotFound, "", "%s not found", what)
 	case errors.Is(err, ErrDecisionAmbiguous):
-		return decisionFail(DecisionAmbiguousID, "use a longer id", "%s id is ambiguous", what)
+		return ambiguousDecisionErr(err, what)
 	case errors.Is(err, ErrDecisionTicketDeleted):
 		return decisionFail(DecisionTicketDeletedCode, "", "%s is on a deleted ticket", what)
 	default:

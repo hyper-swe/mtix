@@ -16,17 +16,20 @@ import (
 )
 
 func TestDecisionsListStateNames(t *testing.T) {
+	// Written out on purpose: a state dropped from service.DecisionStates must
+	// fail here, not shrink the expectation (ADR-008 section 3.4).
+	states := []string{"invalid", "applied", "withdrawn", "superseded", "conflicted", "answered", "open"}
 	decisionsFixture(t)
 	mustDecisions(t, "", "list", "--as", testFounder)
-	for _, state := range service.DecisionStates() {
-		mustDecisions(t, "", "list", "--as", testFounder, "--state", string(state))
+	for _, state := range states {
+		mustDecisions(t, "", "list", "--as", testFounder, "--state", state)
 	}
 	for _, bad := range []string{"oops", "OPEN", ""} {
 		_, _, err := runDecisions(t, "", "list", "--as", testFounder, "--state", bad)
 		require.ErrorIs(t, err, model.ErrInvalidInput)
 		require.ErrorContains(t, err, "--state")
-		for _, state := range service.DecisionStates() {
-			require.ErrorContains(t, err, string(state))
+		for _, state := range states {
+			require.ErrorContains(t, err, state)
 		}
 	}
 }

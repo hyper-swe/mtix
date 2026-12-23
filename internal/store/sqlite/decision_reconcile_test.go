@@ -52,7 +52,7 @@ func TestRenameTo_InvalidatesDecisionIndexAtomically(t *testing.T) {
 		require.NoError(t, db.QueryRow("SELECT count(*) FROM decision_index_meta WHERE id=1").Scan(&before))
 		require.Equal(t, 1, before)
 		if fail {
-			_, err = db.Exec("CREATE TRIGGER fail_reindex BEFORE DELETE ON decision_index_meta BEGIN SELECT RAISE(ABORT,'reindex refused'); END")
+			_, err = db.Exec("CREATE TRIGGER fail_reindex BEFORE INSERT ON decision_index_meta BEGIN SELECT RAISE(ABORT,'reindex refused'); END")
 			require.NoError(t, err)
 		}
 		_, err = RenameTo(t.Context(), s, dir, "NEW")
@@ -64,7 +64,11 @@ func TestRenameTo_InvalidatesDecisionIndexAtomically(t *testing.T) {
 			require.Contains(t, readNodeIDs(t, db), "MTIX-1")
 		} else {
 			require.NoError(t, err)
-			require.Zero(t, count)
+			// The rename rebuilds in its own transaction, restoring identity row 1.
+			require.Equal(t, 1, count)
+			var version int
+			require.NoError(t, db.QueryRow("SELECT projector_version FROM decision_index_meta WHERE id=1").Scan(&version))
+			require.Equal(t, decisionProjectorVersion, version)
 			var legacy, current string
 			require.NoError(t, db.QueryRow("SELECT payload FROM sync_events WHERE node_id='NEW-1.2' AND op_type='delete'").Scan(&legacy))
 			require.NoError(t, db.QueryRow("SELECT payload FROM sync_events WHERE node_id='NEW-2' AND op_type='delete'").Scan(&current))

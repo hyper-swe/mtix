@@ -69,6 +69,9 @@ func importInboxEvent(ctx context.Context, tx *sql.Tx, e inboxJournalEvent) erro
 		return fmt.Errorf("count restored inbox event: %w", err)
 	}
 	if added != 0 {
+		if invErr := invalidateDecisionProjection(ctx, tx); invErr != nil {
+			return invErr
+		}
 		// Suppress only the newly restored event. Never advance the scan floor
 		// over unrelated pending local work, or change an existing event's status.
 		if suppressErr := suppressWorkflowHook(ctx, tx, e.EventID); suppressErr != nil {

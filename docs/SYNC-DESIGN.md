@@ -339,6 +339,9 @@ For two concurrent events touching the same field of the same node, the winner i
 4. **`--dry-run`** — preview only. Output identical to the actual run's audit events, minus side effects. Diff-tested against the actual run in MTIX-15.6.
 
 ### 10.3 Atomicity (HIGH)
+
+The SQLite decision index rebuilds in the journal transaction after discard, a replace import that drops pending history, or a recovered inbox installation. A writable open or a write following an external commit validates the journal watermark and indexed event identities. Rename and renumber resolve the current ticket by UID. Legacy deletes without a payload path use the journal display number, which can change during a rename. A rebuild preserves local observations and emits no sync events.
+
 Every reconciliation is a single SQLite transaction at the local layer plus a single PG transaction at the hub layer. Synthetic-failure injection tests in MTIX-15.6 prove:
 - `--rename-to` failing on rename N rolls back ALL N renames; `RECONCILE_START` audit event present, `RECONCILE_DONE` absent, `.mtix/id-rename-map.json` absent or `partial=true`.
 - `--import-as` failing on hub push N leaves local nodes re-parented but `sync_status='pending'`; the next push completes without duplicate events.

@@ -111,28 +111,31 @@ func TestCmdMtixShards_RealPinFile_IsPresentAndSpansEveryShard(t *testing.T) {
 	}
 }
 
-// MTIX-272.1: the docs must say six shards and the current check counts.
+// MTIX-272: the docs must say eight cmd/mtix shards and the current check counts.
 func TestCmdMtixShards_ShardCountWording_IsConsistent(t *testing.T) {
 	gates, err := os.ReadFile("../docs/CI-GATES.md")
 	require.NoError(t, err)
 	require.NotContains(t, string(gates), "three shards per OS (four since MTIX-272)")
-	for _, stale := range []string{"Four `cmd/mtix` test shards", "| 8 (PR: 4) | Four `cmd/mtix`", "Five `cmd/mtix` test shards", "**29 CI checks**", "**39 CI checks**", "**32 CI checks**", "**43 CI checks**", "runs 10 macOS jobs", "runs 11 macOS jobs", "All 39 ordinary", "All 43 ordinary", "All 47 ordinary", "**35 CI checks**", "**47 CI checks**", "runs 12 macOS jobs", "twenty-six on push and nightly, fourteen on a PR"} {
+	for _, stale := range []string{"Four `cmd/mtix` test shards", "Five `cmd/mtix` test shards", "Six `cmd/mtix` test shards",
+		"**29 CI checks**", "**32 CI checks**", "**35 CI checks**", "**37 CI checks**", "**39 CI checks**", "**47 CI checks**", "**51 CI checks**",
+		"All 39 ordinary", "All 47 ordinary", "All 51 ordinary", "runs 10 macOS jobs", "runs 11 macOS jobs", "runs 12 macOS jobs", "runs 15 macOS jobs",
+		"thirty on push and nightly", "twenty-six on push and nightly", "`cmd/mtix`, 6 shards"} {
 		require.NotContains(t, string(gates), stale)
 	}
-	for _, want := range []string{"| 12 (PR: 6) | Six `cmd/mtix` test shards", "**37 CI checks**", "**51 CI checks**", "runs 15 macOS jobs", "thirty on push and nightly, sixteen on a PR", "All 51 ordinary"} {
+	for _, want := range []string{"| 16 (PR: 8) | Eight `cmd/mtix` test shards", "**43 CI checks**", "**59 CI checks**", "runs 17 macOS jobs", "thirty-four on push and nightly, eighteen on a PR", "All 59 ordinary"} {
 		require.Contains(t, string(gates), want)
 	}
-	require.Regexp(t, regexp.MustCompile(`It now runs as .test-go-cmd.: six shards per\s+OS`), string(gates))
+	require.Regexp(t, regexp.MustCompile(`It now runs as .test-go-cmd.: eight shards per\s+OS`), string(gates))
 	contrib, err := os.ReadFile("../CONTRIBUTING.md")
 	require.NoError(t, err)
-	require.Contains(t, string(contrib), "all 37 of its checks")
-	require.Contains(t, string(contrib), "all 51 (thirty Go race")
+	require.Contains(t, string(contrib), "all 43 of its checks")
+	require.Contains(t, string(contrib), "all 59 (thirty-four Go race")
 	quality, err := os.ReadFile("../QUALITY-STANDARDS.md")
 	require.NoError(t, err)
-	for _, stale := range []string{"four deterministic shards of `./cmd/mtix/`", "five deterministic shards of `./cmd/mtix/`"} {
+	for _, stale := range []string{"four deterministic shards of `./cmd/mtix/`", "five deterministic shards of `./cmd/mtix/`", "six deterministic shards of `./cmd/mtix/`"} {
 		require.NotContains(t, string(quality), stale)
 	}
-	require.Contains(t, string(quality), "six deterministic shards of `./cmd/mtix/`")
+	require.Contains(t, string(quality), "eight deterministic shards of `./cmd/mtix/`")
 	bar, err := os.ReadFile("remote-bar.sh")
 	require.NoError(t, err)
 	require.NotContains(t, string(bar), "three cmd/mtix shards")

@@ -349,7 +349,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ["1", "2", "3", "4", "5", "6"]
+        shard: ["1", "2", "3", "4", "5", "6", "7", "8"]
     services:
       postgres:
         image: postgres:16
@@ -580,7 +580,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ["1", "2", "3", "4", "5", "6"]
+        shard: ["1", "2", "3", "4", "5", "6", "7", "8"]
     env:
       WRAPPER_VERSION: ${{ inputs.wrapper_version }}
       SCRATCH_REF: ${{ inputs.scratch_ref }}

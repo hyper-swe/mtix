@@ -510,6 +510,7 @@ WARN, without `data`, and prints `mtix daemon status --listener`.
 - `daemon.log.max_size`
 - `data.dir`
 - `data.soft_delete_retention`
+- `decisions.max_refusals`
 - `history.export`
 - `history.max_entries_per_task`
 - `inbox.strict_board_identity`

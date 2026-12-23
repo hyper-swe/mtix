@@ -5,9 +5,12 @@ package service
 
 import (
 	"go/ast"
+	"go/build"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -78,4 +81,106 @@ func packageLevelVars(t *testing.T, fset *token.FileSet) map[string]bool {
 		}
 	}
 	return vars
+}
+
+// Resolve local calls (including method selectors and callbacks) without
+// loading compiled dependencies. External selectors are checked at their
+// import boundary; their declarations are intentionally not type checked.
+func TestDecisionFold_TransitiveHelpers_RejectAmbientReads(t *testing.T) {
+	fs := token.NewFileSet()
+	files, err := filepath.Glob("*.go")
+	require.NoError(t, err)
+	var syntax []*ast.File
+	roots := map[*ast.FuncDecl]bool{}
+	owner := map[*ast.FuncDecl]*ast.File{}
+	for _, path := range files {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		match, err := build.Default.MatchFile(".", path)
+		require.NoError(t, err)
+		if !match {
+			continue
+		}
+		file, err := parser.ParseFile(fs, path, nil, parser.SkipObjectResolution)
+		require.NoError(t, err)
+		syntax = append(syntax, file)
+		for _, decl := range file.Decls {
+			if fn, ok := decl.(*ast.FuncDecl); ok {
+				owner[fn] = file
+				if slices.Contains(decisionFoldSources, path) {
+					roots[fn] = true
+				}
+			}
+		}
+	}
+	info := &types.Info{Uses: map[*ast.Ident]types.Object{}, Defs: map[*ast.Ident]types.Object{}}
+	cfg := types.Config{Error: func(error) {}}
+	pkg, _ := cfg.Check("service", fs, syntax, info)
+	require.NotNil(t, pkg)
+	decls := map[types.Object]*ast.FuncDecl{}
+	for fn := range owner {
+		if obj := info.Defs[fn.Name]; obj != nil {
+			decls[obj] = fn
+		}
+	}
+	walkFoldHelpers(t, fs, pkg, info, owner, decls, roots)
+}
+
+func walkFoldHelpers(t *testing.T, fs *token.FileSet, pkg *types.Package, info *types.Info, owner map[*ast.FuncDecl]*ast.File, decls map[types.Object]*ast.FuncDecl, roots map[*ast.FuncDecl]bool) {
+	seen := map[*ast.FuncDecl]bool{}
+	var walk func(*ast.FuncDecl)
+	walk = func(fn *ast.FuncDecl) {
+		if fn == nil || seen[fn] {
+			return
+		}
+		seen[fn] = true
+		imports := map[string]string{}
+		for _, imp := range owner[fn].Imports {
+			path := strings.Trim(imp.Path.Value, "\"")
+			name := filepath.Base(path)
+			if imp.Name != nil {
+				name = imp.Name.Name
+			}
+			if name == "." {
+				t.Errorf("dot import in %s", fn.Name.Name)
+			}
+			imports[name] = path
+		}
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.Ident:
+				obj := info.Uses[x]
+				if v, ok := obj.(*types.Var); ok && v.Parent() == pkg.Scope() {
+					t.Errorf("%s reads %s", fs.Position(x.Pos()), v.Name())
+				}
+				walk(decls[obj])
+			case *ast.SelectorExpr:
+				if id, ok := x.X.(*ast.Ident); ok && imports[id.Name] != "" {
+					checkFoldSelector(t, imports[id.Name], x.Sel.Name)
+				}
+			}
+			return true
+		})
+	}
+	for fn := range roots {
+		walk(fn)
+	}
+	for _, name := range []string{"ValidateDecisionAnswer", "NormalizeDecisionText"} {
+		require.True(t, seen[decls[pkg.Scope().Lookup(name)]], name)
+	}
+}
+
+func checkFoldSelector(t *testing.T, path, name string) {
+	switch path {
+	case "github.com/hyper-swe/mtix/internal/model":
+		if !slices.Contains([]string{"ValidateDecisionAnswer", "IsBackfillUID", "ErrInvalidInput", "ErrDecisionUnsupported", "DecisionPayload", "DecisionTicket", "DecodedDecision", "SyncEvent"}, name) {
+			t.Errorf("unreviewed model selector %s", name)
+		}
+	case "maps", "slices", "errors", "strings", "golang.org/x/text/unicode/norm":
+	case "fmt":
+		require.Equal(t, "Errorf", name)
+	default:
+		t.Errorf("ambient selector %s.%s", path, name)
+	}
 }

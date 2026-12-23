@@ -44,9 +44,17 @@ func TestEnrolWorktree_RealPath_AutoImportedPushedBoardWithAComment_EnrolsWithNo
 
 	require.NoError(t, err)
 	assert.True(t, *recorded)
-	clone, err := sqlite.New(worktreeDataDir(root), slog.Default())
+	// The reads before the decision repair nothing; an accepted enrolment still
+	// ends with an installed, current decision index. This is the first open
+	// since, and a diagnosis open cannot repair one.
+	clone, err := sqlite.NewForDiagnosis(worktreeDataDir(root), slog.Default(), nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = clone.Close() })
+	require.NoError(t, clone.CheckDecisionRead(ctx))
+	var projector int
+	require.NoError(t, clone.WriteDB().QueryRowContext(ctx,
+		"SELECT projector_version FROM decision_index_meta WHERE id=1").Scan(&projector))
+	assert.Equal(t, 3, projector, "this build's decision index is installed")
 	n, err := clone.GetNode(ctx, "TEST-2")
 	require.NoError(t, err)
 	assert.Len(t, n.Annotations, 1, "the comment is on the clone once")

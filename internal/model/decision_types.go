@@ -136,12 +136,12 @@ type DecisionOutcome struct {
 // DecisionReceipt carries the asker’s declared evidence of an applied outcome.
 // See ADR-008 section 3.2.
 type DecisionReceipt struct {
-	Ledger string  `json:"ledger,omitempty"`
-	Run    string  `json:"run,omitempty"`
-	Seq    float64 `json:"seq,omitempty"`
-	Hash   string  `json:"hash,omitempty"`
-	Kind   string  `json:"kind,omitempty"`
-	At     string  `json:"at,omitempty"`
+	Ledger string   `json:"ledger,omitempty"`
+	Run    string   `json:"run,omitempty"`
+	Seq    *float64 `json:"seq,omitempty"`
+	Hash   string   `json:"hash,omitempty"`
+	Kind   string   `json:"kind,omitempty"`
+	At     string   `json:"at,omitempty"`
 }
 
 // DecisionRefusal retains the verbatim explanation for a refused outcome.

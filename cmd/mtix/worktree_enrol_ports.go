@@ -113,8 +113,19 @@ func withWorktreeStore(logger *slog.Logger, root string, fn func(*sqlite.Store) 
 	return withStoreAt(logger, worktreeDataDir(root), filepath.Join(root, ".mtix"), fn)
 }
 
-func withStoreAt(logger *slog.Logger, dataDir, mtixDir string, fn func(*sqlite.Store) error) (retErr error) {
-	st, err := openProjectStore(dataDir, mtixDir, logger)
+func withStoreAt(logger *slog.Logger, dataDir, mtixDir string, fn func(*sqlite.Store) error) error {
+	return withOpenedStore(openProjectStore, logger, dataDir, mtixDir, fn)
+}
+
+// withInspectedStore is withStoreAt for the reads made before enrolment decides.
+func withInspectedStore(logger *slog.Logger, dataDir, mtixDir string, fn func(*sqlite.Store) error) error {
+	return withOpenedStore(openProjectStoreForInspection, logger, dataDir, mtixDir, fn)
+}
+
+func withOpenedStore(open func(string, string, *slog.Logger) (*sqlite.Store, error), logger *slog.Logger,
+	dataDir, mtixDir string, fn func(*sqlite.Store) error,
+) (retErr error) {
+	st, err := open(dataDir, mtixDir, logger)
 	if err != nil {
 		return fmt.Errorf("open worktree store: %w", err)
 	}
@@ -124,7 +135,7 @@ func withStoreAt(logger *slog.Logger, dataDir, mtixDir string, fn func(*sqlite.S
 
 func snapshotWorktree(ctx context.Context, logger *slog.Logger, dataDir string) (*service.WorktreeSnapshot, error) {
 	snap := &service.WorktreeSnapshot{}
-	err := withStoreAt(logger, dataDir, filepath.Dir(dataDir), func(st *sqlite.Store) error {
+	err := withInspectedStore(logger, dataDir, filepath.Dir(dataDir), func(st *sqlite.Store) error {
 		status, err := service.NewHubMarkService(st).Inspect(ctx, service.HubEvidence{})
 		if err != nil {
 			return fmt.Errorf("read hub mark: %w", err)

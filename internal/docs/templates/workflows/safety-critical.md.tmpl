@@ -156,6 +156,12 @@ within a single hub instance.
 
 ---
 
+## Decisions
+
+Require `--answerable-by user` for a gate. Match `mtix decisions show <id> --json` to the exact revision, evidence and authorized approver. Stop on a conflict, missing evidence or a changed request. Keep the independent approval record with the outcome.
+
+On a local board, approval to merge, cancel or release rests on the declared `user` channel. A process running as the same operating system user can forge that declaration. Terminal evidence does not prove identity. This version does not verify the principal through a hub. Confirm sensitive approvals independently.
+
 ## Failure modes
 
 | What can go wrong | How mtix behaves | What you do |

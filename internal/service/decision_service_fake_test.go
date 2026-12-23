@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,11 +25,15 @@ type fakeAck struct {
 // fakeDecisionStore is an in-memory DecisionStore: it numbers events like
 // UUIDv7 ids, decodes what the service built and keeps what it was asked.
 type fakeDecisionStore struct {
-	events  []DecisionFoldEvent
-	writes  []DecisionWrite
-	acks    []fakeAck
-	deleted bool
-	seq     int
+	// fenceAlwaysMoves makes every write refuse with ErrDecisionFenceMoved;
+	// writeCalls counts write attempts (MTIX-219.46).
+	fenceAlwaysMoves bool
+	writeCalls       int
+	events           []DecisionFoldEvent
+	writes           []DecisionWrite
+	acks             []fakeAck
+	deleted          bool
+	seq              int
 	// ms is the UUIDv7 millisecond of the next id (0 = default); override
 	// forces the next id (for non-v7 ids).
 	ms       int64
@@ -40,6 +45,17 @@ type fakeDecisionStore struct {
 	baseline      *time.Time
 	rebuilding    bool
 	ticketMissing bool
+	// nodeID is the ticket of every card; deleteID and deleteRow name the
+	// delete event; rewritten makes every journal position invalid (MTIX-219.68).
+	nodeID, deleteID string
+	deleteRow        int64
+	rewritten        bool
+	// rewrites counts the journal texts replaced in place; indexStale says the
+	// index has not caught up with one of them yet (MTIX-219.68).
+	rewrites   int
+	indexStale bool
+	// loads and lists count the reads a page makes (MTIX-219.68).
+	loads, lists atomic.Int64
 }
 
 const defaultMS = int64(0x019000000000)
@@ -76,6 +92,7 @@ func (f *fakeDecisionStore) ResolveDecision(_ context.Context, ref string) (stri
 }
 
 func (f *fakeDecisionStore) LoadDecision(_ context.Context, id string) (DecisionRecord, error) {
+	f.loads.Add(1)
 	rec := DecisionRecord{ID: id}
 	for _, e := range f.events {
 		supersedes := e.Payload.DecisionRequest != nil && slices.Contains(e.Payload.Supersedes, id)
@@ -87,9 +104,26 @@ func (f *fakeDecisionStore) LoadDecision(_ context.Context, id string) (Decision
 		return rec, ErrDecisionNotFound
 	}
 	if f.deleted {
-		rec.Deletes = []DecisionDelete{{UID: "uid-T-1", NodeID: "T-1"}}
+		rec.Deletes = []DecisionDelete{{UID: "uid-T-1", NodeID: "T-1", EventID: f.deleteID, Row: f.deleteRow}}
+	}
+	rec.NodeID, rec.Rows = f.nodeID, map[string]int64{}
+	for i, e := range f.events {
+		rec.Rows[e.ID] = int64(i + 1)
 	}
 	rec.LocalWrites, rec.FirstSeen, rec.DeleteSeen = f.local, f.firstSeen, f.deleteSeen
+	// A local write of the fake carries its proof, as the store's does.
+	rec.LocalProofs = map[string]DecisionProof{}
+	var request string
+	for _, e := range rec.Events {
+		if e.ID == id {
+			request = e.PayloadSHA256
+		}
+	}
+	for _, e := range rec.Events {
+		if _, ok := f.local[e.ID]; ok {
+			rec.LocalProofs[e.ID] = DecisionProof{DecisionSHA256: e.PayloadSHA256, RequestSHA256: request}
+		}
+	}
 	rec.BaselineAt, rec.Rebuilding, rec.TicketMissing = f.baseline, f.rebuilding, f.ticketMissing
 	for _, a := range f.acks {
 		if a.id == id {
@@ -122,6 +156,7 @@ func (f *fakeDecisionStore) DecisionsByKey(_ context.Context, asker, key string)
 }
 
 func (f *fakeDecisionStore) ListDecisionIDs(_ context.Context, flt DecisionFilter) (ids []string, _ error) {
+	f.lists.Add(1)
 	for _, e := range f.events {
 		if e.Payload.Kind == "request" && (flt.Addressee == "" || e.To == flt.Addressee) {
 			ids = append(ids, e.ID)
@@ -131,6 +166,10 @@ func (f *fakeDecisionStore) ListDecisionIDs(_ context.Context, flt DecisionFilte
 }
 
 func (f *fakeDecisionStore) WriteDecision(_ context.Context, w DecisionWrite) (DecisionWriteResult, error) {
+	f.writeCalls++
+	if f.fenceAlwaysMoves {
+		return DecisionWriteResult{}, ErrDecisionFenceMoved
+	}
 	id := f.nextID()
 	ticket := model.DecisionTicket{UID: "uid-" + w.TicketID, Ancestors: []string{}, Paths: []string{w.TicketID}, PathMatch: []bool{true}}
 	build := DecisionBuild{Ticket: ticket, EventID: id}
@@ -154,6 +193,28 @@ func (f *fakeDecisionStore) WriteDecision(_ context.Context, w DecisionWrite) (D
 	return DecisionWriteResult{EventID: id}, nil
 }
 
+func (f *fakeDecisionStore) CatchUpDecisionIndex(context.Context) error { return nil }
+
+func (f *fakeDecisionStore) DecisionFenceToken(context.Context) (DecisionFence, error) {
+	return DecisionFence{}, nil
+}
+
+func (f *fakeDecisionStore) DecisionPosition(context.Context) (DecisionPosition, error) {
+	return DecisionPosition{Row: int64(len(f.events)), EventID: "tail"}, nil
+}
+
+func (f *fakeDecisionStore) HoldsDecisionPosition(_ context.Context, p DecisionPosition) (bool, error) {
+	return !f.rewritten && p.EventID == "tail", nil
+}
+
+// DecisionRewriteStamp follows the store: empty while the index is stale.
+func (f *fakeDecisionStore) DecisionRewriteStamp(context.Context) (string, error) {
+	if f.indexStale {
+		return "", nil
+	}
+	return fmt.Sprintf("rebuild-%d", f.rewrites), nil
+}
+
 func (f *fakeDecisionStore) CountDecisionsRaised(_ context.Context, asker string, _ time.Time) (n int, _ error) {
 	for _, e := range f.events {
 		if e.Payload.Kind == "request" && e.Author == asker {
@@ -163,7 +224,11 @@ func (f *fakeDecisionStore) CountDecisionsRaised(_ context.Context, asker string
 	return n, nil
 }
 
-func (f *fakeDecisionStore) RecordDecisionAck(_ context.Context, id, by, kind string, at time.Time) error {
+func (f *fakeDecisionStore) RecordDecisionAck(_ context.Context, id, by, kind string, at time.Time, _ *DecisionFence) error {
+	f.writeCalls++
+	if f.fenceAlwaysMoves {
+		return ErrDecisionFenceMoved
+	}
 	f.acks = append(f.acks, fakeAck{id, by, kind, at})
 	return nil
 }
@@ -218,7 +283,7 @@ func seedEvent(t *testing.T, st *fakeDecisionStore, author, to string, p model.D
 func seedAnswer(t *testing.T, st *fakeDecisionStore, author, target, option, note string) string {
 	t.Helper()
 	a := model.DecisionAnswer{Option: option, Note: note, InputValue: inputFor(option), Decider: model.DecisionActor{Kind: "user"}, Channel: "cli-tty", OpenedLinks: []int{0}}
-	return seedEvent(t, st, author, "agent-a", model.DecisionPayload{DecisionHeader: model.DecisionHeader{V: 1, Kind: "answer", RequestKey: "ak-" + author + note}, Target: target, DecisionAnswer: &a})
+	return seedEvent(t, st, author, "agent-a", model.DecisionPayload{DecisionHeader: model.DecisionHeader{V: 1, Kind: "answer", RequestKey: "ak-" + author + strings.ReplaceAll(note, " ", "-")}, Target: target, DecisionAnswer: &a})
 }
 
 func inputFor(option string) string {

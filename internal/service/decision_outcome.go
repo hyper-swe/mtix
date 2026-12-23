@@ -16,7 +16,7 @@ func (s *DecisionService) asAsker(ctx context.Context, ref, author, key, kind st
 	if err := requireDecisionIdentity(author); err != nil {
 		return loaded{}, nil, err
 	}
-	l, err := s.load(ctx, ref)
+	l, err := s.loadForWrite(ctx, ref, author)
 	if err != nil {
 		return loaded{}, nil, err
 	}
@@ -28,7 +28,12 @@ func (s *DecisionService) asAsker(ctx context.Context, ref, author, key, kind st
 }
 
 // Outcome writes the asker's applied or refused outcome (ADR-008 section 3.4).
+// A concurrent write to the card redoes every check (MTIX-219.46).
 func (s *DecisionService) Outcome(ctx context.Context, r OutcomeRequest) (DecisionResult, error) {
+	return s.fenced("decision "+r.Ref, func() (DecisionResult, error) { return s.outcomeOnce(ctx, r) })
+}
+
+func (s *DecisionService) outcomeOnce(ctx context.Context, r OutcomeRequest) (DecisionResult, error) {
 	l, prior, err := s.asAsker(ctx, r.Ref, r.Author, r.RequestKey, "outcome")
 	if prior != nil {
 		return *prior, nil
@@ -67,6 +72,10 @@ func (l loaded) outcomePayload(r OutcomeRequest) (model.DecisionPayload, *Decisi
 	var p model.DecisionPayload
 	switch r.Result {
 	case "applied":
+		// A receipt records a gate-class action; an own answer approves none.
+		if r.Receipt != nil && l.answerForm(l.validAnswers()[r.Answer].option) == AnswerFormOwn {
+			return p, nil, decisionFail(DecisionInvalidInput, "raise the decision again", "an own answer cannot carry a receipt")
+		}
 		done, err := l.checkApplied(r)
 		if err != nil {
 			return p, nil, err
@@ -132,7 +141,12 @@ func (l loaded) checkApplied(r OutcomeRequest) (string, error) {
 
 // Withdraw writes the asker's withdraw. answered_elsewhere is allowed only
 // while the card is open or conflicted (a write-time check, never a fold rule).
+// A concurrent write to the card redoes every check (MTIX-219.46).
 func (s *DecisionService) Withdraw(ctx context.Context, r WithdrawRequest) (DecisionResult, error) {
+	return s.fenced("decision "+r.Ref, func() (DecisionResult, error) { return s.withdrawOnce(ctx, r) })
+}
+
+func (s *DecisionService) withdrawOnce(ctx context.Context, r WithdrawRequest) (DecisionResult, error) {
 	l, prior, err := s.asAsker(ctx, r.Ref, r.Author, r.RequestKey, "withdraw")
 	if err != nil || prior != nil {
 		if prior != nil {

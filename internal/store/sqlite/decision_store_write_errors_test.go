@@ -35,11 +35,12 @@ func TestWriteDecisionComment_DamagedState_FailsWrappedAndStoresNothing(t *testi
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newDecisionDamageFixture(t)
+			digest := provenDigest(t, f.s, f.req)
 			f.damage(t, tc.damage...)
 			var before int
 			require.NoError(t, f.db.QueryRowContext(t.Context(), "SELECT count(*) FROM decision_events").Scan(&before))
 
-			w := sqlite.DecisionCommentWrite{Target: f.req, Author: "bob", To: "alice", AckAgent: "bob", AckEvent: f.req,
+			w := sqlite.DecisionCommentWrite{Target: f.req, RequestSHA256: digest, Author: "bob", To: "alice", AckAgent: "bob", AckEvent: f.req,
 				Build: func(sqlite.DecisionCommentBuild) (sqlite.DecisionCommentBuilt, error) {
 					return sqlite.DecisionCommentBuilt{Payload: answerJSON(t, f.req, "ak2"), Body: "Another"}, nil
 				}}
@@ -70,7 +71,7 @@ func TestWriteDecisionComment_DamagedState_FailsWrappedAndStoresNothing(t *testi
 func TestWriteDecisionComment_AckForAnotherAgent_WritesWithoutInboxAck(t *testing.T) {
 	f := newDecisionDamageFixture(t)
 
-	res, err := f.s.WriteDecisionComment(t.Context(), sqlite.DecisionCommentWrite{Target: f.req, Author: "carol", To: "alice", AckAgent: "carol", AckEvent: f.req,
+	res, err := f.s.WriteDecisionComment(t.Context(), sqlite.DecisionCommentWrite{Target: f.req, RequestSHA256: provenDigest(t, f.s, f.req), Author: "carol", To: "alice", AckAgent: "carol", AckEvent: f.req,
 		Build: func(sqlite.DecisionCommentBuild) (sqlite.DecisionCommentBuilt, error) {
 			return sqlite.DecisionCommentBuilt{Payload: answerJSON(t, f.req, "ck"), Body: "Answer"}, nil
 		}})
@@ -84,7 +85,7 @@ func TestRecordDecisionAck_DamagedTable_ReturnsWrappedError(t *testing.T) {
 	f := newDecisionDamageFixture(t)
 	f.damage(t, "DROP TABLE decision_acks")
 
-	err := f.s.RecordDecisionAck(t.Context(), f.req, "bob", "closed", time.Now())
+	err := f.s.RecordDecisionAck(t.Context(), f.req, "user-1", "closed", time.Now(), nil)
 
 	require.ErrorContains(t, err, "record decision ack")
 }

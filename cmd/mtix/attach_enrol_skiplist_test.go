@@ -33,6 +33,7 @@ func TestEnrolGuard_SkipListRegistry_RequiresStoreAccessAudit(t *testing.T) {
 		"mtix agent permissions recover", // operator-local state only
 		"mtix attach", "mtix attach prompt-submit", "mtix attach session-end",
 		"mtix attach session-start", "mtix attach wait",
+		"mtix decisions open", // config and operator session files only
 		"mtix dispatcher", "mtix dispatcher install", "mtix dispatcher run",
 		"mtix dispatcher start", "mtix dispatcher status", "mtix dispatcher stop",
 		"mtix dispatcher unlist", // operator-local routing only

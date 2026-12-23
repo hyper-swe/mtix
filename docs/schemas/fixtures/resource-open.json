@@ -27,6 +27,7 @@
   "withdrawn": null,
   "superseded_by": [],
   "invalid_reason": null,
+  "closed_by": null,
   "now": "2026-10-30T12:00:00Z",
   "timeline": [
     {

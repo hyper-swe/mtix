@@ -37,6 +37,7 @@ const (
 	DecisionIdentityRequired  DecisionCode = "IDENTITY_REQUIRED"
 	DecisionAttestation       DecisionCode = "ATTESTATION_REQUIRED"
 	DecisionRateLimited       DecisionCode = "RATE_LIMITED"
+	DecisionBusy              DecisionCode = "BUSY" // a concurrent write moved the fence on every attempt (MTIX-219.46)
 )
 
 // DecisionAdapterErrors maps each section 9.1 code that an adapter owns to the
@@ -58,6 +59,9 @@ var (
 	ErrDecisionNotFound      = errors.New("decision not found")
 	ErrDecisionAmbiguous     = errors.New("decision id is ambiguous")
 	ErrDecisionTicketDeleted = errors.New("ticket is deleted")
+	// ErrDecisionFenceMoved: a decision the write depends on changed after its
+	// lookups (MTIX-219.46); the service redoes the lookups.
+	ErrDecisionFenceMoved = errors.New("decision changed during the write")
 )
 
 // DecisionError carries a stable code, a message and the fix to print.
@@ -107,7 +111,9 @@ func mapDecisionStoreErr(err error, what string) error {
 	case errors.Is(err, ErrDecisionNotFound):
 		return decisionFail(DecisionNotFound, "", "%s not found", what)
 	case errors.Is(err, ErrDecisionAmbiguous):
-		return decisionFail(DecisionAmbiguousID, "use a longer id", "%s id is ambiguous", what)
+		return ambiguousDecisionErr(err, what)
+	case errors.Is(err, ErrDecisionFenceMoved):
+		return err
 	case errors.Is(err, ErrDecisionTicketDeleted):
 		return decisionFail(DecisionTicketDeletedCode, "", "%s is on a deleted ticket", what)
 	default:

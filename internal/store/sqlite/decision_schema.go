@@ -4,6 +4,8 @@
 package sqlite
 
 // decisionDDL is additive for stores shared with older writers (ADR-008 §3.3).
+// No reader uses decision_index.state to determine current state. It stays
+// at its initial value; readers fold the journal instead.
 const decisionDDL = `
 -- Retain every event, including echoes and orphan replies.
 CREATE TABLE IF NOT EXISTS decision_events (
@@ -53,7 +55,7 @@ CREATE TABLE IF NOT EXISTS decision_index_meta (
 );
 -- A fresh install starts at the current projector version (keep equal to
 -- decisionProjectorVersion; a test pins it). A MISSING row is the rebuild signal.
-INSERT OR IGNORE INTO decision_index_meta(id, projector_version, watermark_rowid) VALUES (1, 2, 0);
+INSERT OR IGNORE INTO decision_index_meta(id, projector_version, watermark_rowid) VALUES (1, 3, 0);
 
 -- Keep the writer's local identity across rebuilds.
 CREATE TABLE IF NOT EXISTS decision_local_writes (
@@ -61,6 +63,7 @@ CREATE TABLE IF NOT EXISTS decision_local_writes (
     written_as TEXT NOT NULL,
     written_at TEXT NOT NULL
 );
+` + decisionProofDDL + `
 -- Record arrivals independently of the mutable journal position.
 CREATE TABLE IF NOT EXISTS decision_first_seen (
     event_id TEXT PRIMARY KEY NOT NULL,

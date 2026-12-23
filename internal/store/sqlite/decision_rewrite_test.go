@@ -5,6 +5,7 @@ package sqlite
 
 import (
 	"database/sql"
+	"fmt"
 	"path/filepath"
 	"testing"
 
@@ -120,8 +121,7 @@ func TestDecisionRewindRestoreMissingWatermark(t *testing.T) {
 	restored, err := New(s.dbPath, s.logger)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, restored.Close()) }()
-	// Open never writes (219.5 S2 ruling); the first write repairs the index.
-	require.NoError(t, restored.WithTx(t.Context(), func(*sql.Tx) error { return nil }))
+	// The writable open repairs the index (ADR-008 3.3).
 	require.Equal(t, rewindRequest, rewindScalar[string](t, db, "SELECT watermark_event_id FROM decision_index_meta"))
 }
 
@@ -199,8 +199,7 @@ func TestDecisionRewind_PreTrackingSnapshot_RebuildsOnOpen(t *testing.T) {
 	restored, err := New(path, s.logger)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, restored.Close()) }()
-	// Open never writes (219.5 S2 ruling); the first write rebuilds the index.
-	require.NoError(t, restored.WithTx(t.Context(), func(*sql.Tx) error { return nil }))
+	// The writable open rebuilds the index (ADR-008 3.3).
 	var reason string
 	require.NoError(t, restored.QueryRow(t.Context(), "SELECT invalid_reason FROM decision_index WHERE decision_id=?", rewindRequest).Scan(&reason))
 	require.Equal(t, "unsupported", reason)
@@ -227,4 +226,95 @@ func TestDecisionRewind_LegacyWipeAndReuse_HealsBeforeWrite(t *testing.T) {
 	}))
 	require.Equal(t, rewindTail, rewindScalar[string](t, db, "SELECT watermark_event_id FROM decision_index_meta"))
 	require.Equal(t, 1, rewindScalar[int](t, db, "SELECT count(*) FROM decision_first_seen"))
+}
+
+// DecisionProjectorVersionForTest exposes decisionProjectorVersion to the
+// external sqlite_test package.
+const DecisionProjectorVersionForTest = decisionProjectorVersion
+
+var decisionRewriteTriggers = []string{"decision_delete_removed", "decision_delete_changed", "decision_comment_changed"}
+
+// storeWithoutRewriteTriggers opens a store as an unreleased build left it
+// (MTIX-219.53): version 1 tables never had the triggers, and a version 2 build
+// rebuilt such a store without adding them. The journal holds a delete event
+// below a decision comment at the watermark.
+func storeWithoutRewriteTriggers(t *testing.T, version int) (*Store, *sql.DB) {
+	t.Helper()
+	s, db := emitTestStore(t)
+	seedRecoveryMachineHash(t, s)
+	emitRewind(t, s, rewindReply, "MTIX-1", model.OpDelete, "{}")
+	emitRewind(t, s, rewindRequest, "MTIX-1", model.OpComment, decisionComment)
+	for _, name := range decisionRewriteTriggers {
+		rewindExec(t, db, "DROP TRIGGER "+name)
+	}
+	rewindExec(t, db, "UPDATE decision_index_meta SET projector_version=?", version)
+	upgraded, err := New(s.dbPath, s.logger)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, upgraded.Close()) })
+	// The writable open rebuilds a store of another projector version.
+	require.Equal(t, decisionProjectorVersion, rewindScalar[int](t, db, "SELECT projector_version FROM decision_index_meta"))
+	return upgraded, db
+}
+
+func TestDecisionRewrite_OlderStore_OpenInstallsTriggers(t *testing.T) {
+	for _, version := range []int{1, 2} {
+		t.Run(fmt.Sprintf("version %d", version), func(t *testing.T) {
+			_, db := storeWithoutRewriteTriggers(t, version)
+			for _, name := range decisionRewriteTriggers {
+				require.Equal(t, 1, rewindScalar[int](t, db, "SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name=?", name), name)
+			}
+			require.Equal(t, decisionProjectorVersion, rewindScalar[int](t, db, "SELECT projector_version FROM decision_index_meta"))
+		})
+	}
+}
+
+func TestDecisionRewrite_OlderStore_DetectsOlderWriter(t *testing.T) {
+	for _, tc := range []struct{ name, rewrite, event string }{
+		{"delete event removed", "DELETE FROM sync_events WHERE event_id=?", rewindReply},
+		{"delete event changed", `UPDATE sync_events SET payload='{"path":"MTIX-2"}' WHERE event_id=?`, rewindReply},
+		{"decision comment changed", `UPDATE sync_events SET payload='{"decision":{"kind":"request","v":2}}' WHERE event_id=?`, rewindRequest},
+	} {
+		for _, version := range []int{1, 2} {
+			t.Run(fmt.Sprintf("version %d, %s", version, tc.name), func(t *testing.T) {
+				s, db := storeWithoutRewriteTriggers(t, version)
+				require.NoError(t, s.WithTx(t.Context(), func(*sql.Tx) error { return nil }))
+				rewindExec(t, db, "UPDATE decision_index_meta SET rebuilt_at=?", "previous")
+				// Neither the watermark nor the indexed event identities show this rewrite.
+				rewindExec(t, db, tc.rewrite, tc.event)
+				require.NoError(t, s.WithTx(t.Context(), func(*sql.Tx) error { return nil }))
+				require.Equal(t, 1, rewindScalar[int](t, db, "SELECT rebuilt_at IS NOT ? FROM decision_index_meta", "previous"))
+				require.Equal(t, decisionProjectorVersion, rewindScalar[int](t, db, "SELECT projector_version FROM decision_index_meta"))
+			})
+		}
+	}
+}
+
+func TestDecisionRewrite_CurrentStore_IsNotRebuiltAgain(t *testing.T) {
+	s, db := storeWithoutRewriteTriggers(t, 1)
+	require.NoError(t, s.WithTx(t.Context(), func(*sql.Tx) error { return nil }))
+	// A change on another connection makes the next write inspect the index again.
+	rewindExec(t, db, "UPDATE decision_index_meta SET rebuilt_at=?", "previous")
+	require.NoError(t, s.WithTx(t.Context(), func(*sql.Tx) error { return nil }))
+	require.Equal(t, "previous", rewindScalar[string](t, db, "SELECT rebuilt_at FROM decision_index_meta"))
+	reopened, err := New(s.dbPath, s.logger)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, reopened.Close()) }()
+	require.NoError(t, reopened.WithTx(t.Context(), func(*sql.Tx) error { return nil }))
+	require.Equal(t, "previous", rewindScalar[string](t, db, "SELECT rebuilt_at FROM decision_index_meta"))
+}
+
+// The doctor's staleness probe is a read: it repairs nothing on an open store.
+func TestDecisionDoctorLeavesOlderTriggersAndVersionAlone(t *testing.T) {
+	s, db := emitTestStore(t)
+	for _, name := range decisionRewriteTriggers {
+		rewindExec(t, db, "DROP TRIGGER "+name)
+	}
+	rewindExec(t, db, "UPDATE decision_index_meta SET projector_version=1")
+	stale, err := s.DecisionIndexStale(t.Context())
+	require.NoError(t, err)
+	require.True(t, stale)
+	require.Equal(t, 1, rewindScalar[int](t, db, "SELECT projector_version FROM decision_index_meta"))
+	for _, name := range decisionRewriteTriggers {
+		require.Zero(t, rewindScalar[int](t, db, "SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name=?", name))
+	}
 }

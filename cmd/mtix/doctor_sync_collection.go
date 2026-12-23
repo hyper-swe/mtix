@@ -44,6 +44,7 @@ func collectSyncDoctor(ctx context.Context, req syncDoctorCollection) DoctorRepo
 		report = appendReadOnlyRegistrationChecks(ctx, report)
 	} else {
 		report = appendBoardIdentityChecks(report)
+		report = appendDecisionIndexCheck(ctx, report) // before the expiry writes
 		report = appendRegistrationChecks(ctx, report)
 	}
 	report = appendAlertsCheck(ctx, report)

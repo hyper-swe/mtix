@@ -81,6 +81,12 @@ type syncApplier struct {
 func (a syncApplier) weighted() bool { return a.store != nil && a.store.progressWeightedOn() }
 
 func (a syncApplier) IdempotentApply(ctx context.Context, tx *sql.Tx, event *model.SyncEvent) error {
+	return a.applyWithDispatch(ctx, tx, event, a.dispatchAndIndex)
+}
+
+// applyWithDispatch keeps journal, clock and history work identical in the
+// paired apply benchmark. The production path always dispatches and indexes.
+func (a syncApplier) applyWithDispatch(ctx context.Context, tx *sql.Tx, event *model.SyncEvent, dispatch func(context.Context, *sql.Tx, *model.SyncEvent) error) error {
 	if event == nil {
 		return fmt.Errorf("apply: event nil: %w", model.ErrInvalidInput)
 	}
@@ -122,7 +128,7 @@ func (a syncApplier) IdempotentApply(ctx context.Context, tx *sql.Tx, event *mod
 		return fmt.Errorf("apply %s: hub mark: %w", format.EventID(event.EventID), markErr)
 	}
 
-	if err := a.dispatchAndIndex(ctx, tx, event); err != nil {
+	if err := dispatch(ctx, tx, event); err != nil {
 		return err
 	}
 
@@ -144,7 +150,10 @@ func (a syncApplier) dispatchAndIndex(ctx context.Context, tx *sql.Tx, event *mo
 	if err := a.dispatchWithLWW(ctx, tx, event); err != nil {
 		return err
 	}
-	if err := scanDecisions(ctx, tx, a.clock, ""); err != nil {
+	stop := a.store.decisionSpan()
+	err := scanDecisions(ctx, tx, a.clock, "")
+	stop()
+	if err != nil {
 		return fmt.Errorf("index applied event: %w", err)
 	}
 	return nil

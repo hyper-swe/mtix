@@ -1,0 +1,73 @@
+{
+  "schema": "mtix.decision/1",
+  "id": "<id>",
+  "short_id": "<short id>",
+  "state": "open",
+  "flags": [],
+  "view_flags": [],
+  "node_id": "TEST-1",
+  "asker": {
+    "id": "agent-a",
+    "kind": "user",
+    "model": ""
+  },
+  "to": "founder",
+  "answerers": [],
+  "answerable_by": "user",
+  "question": "Merge the run?",
+  "context": "Line one.\n  Line two.",
+  "options": [
+    {
+      "id": "approve",
+      "label": "Merge it",
+      "consequence": "Ships today"
+    },
+    {
+      "id": "wait",
+      "label": "Wait",
+      "consequence": "One more day",
+      "input": {
+        "type": "text",
+        "required": false
+      },
+      "note_required": true
+    }
+  ],
+  "recommend": {
+    "option": "approve",
+    "reason": "Tests pass."
+  },
+  "links": [
+    {
+      "kind": "review",
+      "url": "https://example.org/review",
+      "required": true,
+      "open_before_answer": true
+    }
+  ],
+  "deadline": "2099-01-01T00:00:00Z",
+  "key": "k1",
+  "category": "gate",
+  "source": null,
+  "requires_outcome": true,
+  "raised_at": "<time>",
+  "effective_answer": null,
+  "agreeing_answers": [],
+  "conflicting_answers": [],
+  "refused_answers": [],
+  "answers": [],
+  "outcome": null,
+  "withdrawn": null,
+  "superseded_by": [],
+  "invalid_reason": null,
+  "closed_by": null,
+  "timeline": [
+    {
+      "event_id": "<id>",
+      "kind": "request",
+      "author": "agent-a",
+      "at": "<time>"
+    }
+  ],
+  "url_hint": "Could not verify a local decision server for this board. Start mtix serve here."
+}

@@ -20,11 +20,11 @@ import (
 // error text below, so the two never drift. (The domain package validates the
 // same set internally when loading hooks.yaml, but keeps its predicate
 // unexported; this mirrors it for the CLI's --event flag.)
-var knownFireEvents = []string{
+var knownFireEvents = append([]string{
 	hooks.EventCommentAddressed,
 	hooks.EventStatusChanged,
 	hooks.EventNodeCreated,
-}
+}, hooks.DecisionEvents()...)
 
 // newHooksCmd creates the `mtix hooks` command group per FR-19.7 (MTIX-47.8),
 // the config-facing observability subset: inspect the declared hooks and test a
@@ -233,7 +233,7 @@ func newHooksFireCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&event, "event", "",
-		"event name (required): comment.addressed, status.changed, node.created")
+		"event name (required): "+strings.Join(knownFireEvents, ", "))
 	cmd.Flags().StringVar(&node, "node", "", "affected node id (drives the `under` subtree filter)")
 	cmd.Flags().StringVar(&toAgent, "to", "", "addressee agent (drives the to-agent filter)")
 	cmd.Flags().StringVar(&fromAgent, "from", "", "origin/author agent (drives the from-agent-not filter)")

@@ -174,7 +174,7 @@ func TestEmbed_SPAHandler_DeepTicketsReturnIndex(t *testing.T) {
 	require.NoError(t, err)
 	index, err := distFS.ReadFile("dist/index.html")
 	require.NoError(t, err)
-	for _, path := range []string{"/ticket/TEST-1", "/ticket/TEST-1/", "/ticket/TEST-1.2?view=detail", "/assets", "/assets/"} {
+	for _, path := range []string{"/decisions", "/decisions?to=reviewer", "/decisions/history", "/decisions/01912345-6789-7abc-8123-123456789abc", "/decisions/01912345-6789-7abc-8123-123456789abc/", "/decisions/d-20544a5f", "/decisions/..%2f..%2fx.js", "/ticket/TEST-1", "/ticket/TEST-1/", "/ticket/TEST-1.2?view=detail", "/assets", "/assets/"} {
 		t.Run(path, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, path, nil)
 			original := req.URL.String()

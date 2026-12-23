@@ -357,6 +357,10 @@ tradeoff discussion.
 
 ---
 
+## Decisions
+
+Name the teammate responsible for the choice with `--to`. Use `--answerable-by any` only when an eligible agent may decide; it does not invite every reader. Reserve `--answerable-by user` for a person. The asker checks `mtix decisions show <id> --json` after the reply. If answers conflict, stop and agree on a resolution before acting. Record what happened with `mtix decisions outcome <id> --applied` or `mtix decisions outcome <id> --refused --text "Revision changed"`.
+
 ## Failure modes
 
 | What can go wrong | How mtix behaves | What you do |

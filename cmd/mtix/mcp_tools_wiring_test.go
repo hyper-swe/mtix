@@ -85,3 +85,14 @@ func TestRegisterMCPTools_DeferAuthor_IsConfiguredIdentity(t *testing.T) {
 		})
 	}
 }
+
+func TestRegisterMCPTools_DecisionsWithoutIdentity_ExplainSetup(t *testing.T) {
+	t.Setenv(sqlite.AuthorIDEnv, "")
+	initTestAppWithAuthorConfig(t, "")
+	reg := mcp.NewToolRegistry()
+	registerMCPTools(reg)
+	res, err := reg.Call(t.Context(), "mtix_decision_raise", json.RawMessage(`{"ticket":"TEST-1","to":"reader","question":"Ship?","request_key":"raise"}`))
+	require.NoError(t, err)
+	require.True(t, res.IsError)
+	require.Equal(t, "IDENTITY_REQUIRED: set MTIX_AUTHOR_ID or configure author_id and restart the MCP server", res.Content[0].Text)
+}

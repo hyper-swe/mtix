@@ -5,6 +5,7 @@ package sqlite
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"strings"
 )
@@ -59,6 +60,13 @@ func (s *Store) createSchema(ctx context.Context) error {
 // its rows kept. A table whose CHECK already names push is left alone, so
 // the step runs at most once per store.
 func (s *Store) widenQuarantineSource(ctx context.Context) error {
+	return s.widenQuarantineWith(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, widenQuarantineSQL)
+		return err
+	})
+}
+
+func (s *Store) widenQuarantineWith(ctx context.Context, copyTable func(*sql.Tx) error) error {
 	var ddl string
 	// The stored CREATE statement of the quarantine table.
 	if err := s.writeDB.QueryRowContext(ctx,
@@ -76,8 +84,8 @@ func (s *Store) widenQuarantineSource(ctx context.Context) error {
 	defer wtx.Release(ctx)
 	tx := wtx.Tx
 	// Copy the table under the widened CHECK, keeping every row.
-	if _, err := tx.ExecContext(ctx, widenQuarantineSQL); err != nil {
-		if rbErr := tx.Rollback(); rbErr != nil {
+	if err := copyTable(tx); err != nil {
+		if rbErr := rollbackWrite(ctx, tx); rbErr != nil {
 			return fmt.Errorf("widen sync_quarantine: %w (rollback: %w)", err, rbErr)
 		}
 		return fmt.Errorf("widen sync_quarantine: %w", err)

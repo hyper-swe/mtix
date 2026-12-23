@@ -38,19 +38,22 @@ func freeLoopbackPort(t *testing.T) int {
 // serve. The returned stop function ends serve with SIGTERM and waits for it.
 func startRealServe(t *testing.T, mtixDir string) (port int, stop func()) {
 	t.Helper()
+	return startServeRun(t, mtixDir, func(port int) error { return runServeWith(serveConfig("127.0.0.1", port)) })
+}
+
+// startServeRun is startRealServe for any way to run serve on the given port.
+func startServeRun(t *testing.T, mtixDir string, run func(port int) error) (port int, stop func()) {
+	t.Helper()
 	port = freeLoopbackPort(t)
 	sig := make(chan os.Signal, 8)
 	signal.Notify(sig, syscall.SIGTERM) // keep a stray SIGTERM from killing the test binary
 	t.Cleanup(func() { signal.Stop(sig) })
 
 	done := make(chan error, 1)
-	go func() { done <- runServeWith(serveConfig("127.0.0.1", port)) }()
+	go func() { done <- run(port) }()
 
-	require.Eventually(t, func() bool {
-		_, ok := readServeRecord(mtixDir)
-		return ok
-	}, 10*time.Second, 25*time.Millisecond, "serve never became discoverable")
-
+	// Registered before the wait, so a serve that starts too slowly is stopped too.
+	// SIGTERM is repeated because serve may not have its signal handler yet.
 	var stopped bool
 	stop = func() {
 		if stopped {
@@ -73,7 +76,38 @@ func startRealServe(t *testing.T, mtixDir string) (port int, stop func()) {
 		}
 	}
 	t.Cleanup(stop)
+
+	require.Eventually(t, func() bool {
+		_, ok := readServeRecord(mtixDir)
+		return ok
+	}, 10*time.Second, 25*time.Millisecond, "serve never became discoverable")
 	return port, stop
+}
+
+func TestDecisionsShow_RealServe_UsesPublishedInstance(t *testing.T) {
+	decisionsFixture(t)
+	id, short := raiseOnTicket(t, "Open this board?")
+	run, err := newDecisionRun(newDecisionsShowCmd())
+	require.NoError(t, err)
+	card, readErr := run.svc.Show(t.Context(), id, testFounder)
+	require.NoError(t, readErr)
+	record := filepath.Join(app.mtixDir, serveRecordFile)
+	port, stop := startRealServe(t, app.mtixDir)
+	fields := showJSONFields(t, short)
+	require.Equal(t, decisionAddress(port, id), fields["url"])
+	require.NotContains(t, fields, "url_hint")
+	stop()
+	_, statErr := os.Lstat(record)
+	require.ErrorIs(t, statErr, os.ErrNotExist)
+	// Shutdown closes the shared store. Probe again with the same card.
+	after := decisionShowResource(t.Context(), card)
+	require.Empty(t, after.URL)
+	require.Contains(t, after.URLHint, "mtix serve")
+	data, encodeErr := json.Marshal(after)
+	require.NoError(t, encodeErr)
+	var stopped map[string]any
+	require.NoError(t, json.Unmarshal(data, &stopped))
+	require.NotContains(t, stopped, "url")
 }
 
 func TestServeRecord_RealServe_URLPrintsLinkAndRecordRemovedOnStop(t *testing.T) {

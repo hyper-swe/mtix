@@ -146,7 +146,9 @@ func (d *HooksDispatcher) dispatchHooks(ctx context.Context) {
 	}
 
 	for _, je := range events {
-		d.claimAndFireMatching(ctx, cfg, je, execTrusted, execMode)
+		if !d.claimAndFireMatching(ctx, cfg, je, execTrusted, execMode) {
+			return
+		}
 	}
 	d.advanceHookSnapshot(ctx, floor, events)
 	if err := d.store.PruneHookDispatchLedger(ctx); err != nil {
@@ -156,15 +158,20 @@ func (d *HooksDispatcher) dispatchHooks(ctx context.Context) {
 
 // claimAndFireMatching normalizes one journal event and, for every configured
 // hook it matches, races the ledger claim and fires on a win.
-func (d *HooksDispatcher) claimAndFireMatching(ctx context.Context, cfg hooks.Config, je sqlite.JournalEvent, execTrusted map[string]hooks.Decision, execMode string) {
+func (d *HooksDispatcher) claimAndFireMatching(ctx context.Context, cfg hooks.Config, je sqlite.JournalEvent, execTrusted map[string]hooks.Decision, execMode string) bool {
 	if len(cfg.Hooks) == 0 {
-		return
+		return true
 	}
-	evt := NormalizeEvent(je)
-	if evt.Name == "" {
-		return // op_type is not a hook trigger (e.g. an unaddressed comment)
+	choices, err := d.triggers(ctx, cfg, je)
+	if err != nil {
+		d.logger.Error("hook dispatch: classify", "error", err)
+		return false
 	}
-	for _, h := range cfg.MatchingHooks(evt) {
+	for _, h := range cfg.Hooks {
+		matches := selectTriggers(h, choices)
+		if len(matches) == 0 {
+			continue
+		}
 		won, matched, err := d.store.ClaimHookDispatchEvent(ctx, h.Name, je, hookClaimLease)
 		if err != nil {
 			d.logger.Error("hook dispatch: claim", "hook", h.Name, "seq", je.Seq, "error", err)
@@ -176,8 +183,9 @@ func (d *HooksDispatcher) claimAndFireMatching(ctx context.Context, cfg hooks.Co
 		if !won {
 			continue // another trigger owns or already fired this (hook,event)
 		}
-		d.finishClaim(ctx, h, evt, je, execTrusted, execMode)
+		d.finishClaim(ctx, h, matches[0], je, execTrusted, execMode, matches[1:]...)
 	}
+	return true
 }
 
 // OnCommitDispatch returns a post-commit callback that runs Dispatch, for a
@@ -208,10 +216,16 @@ func (d *HooksDispatcher) OnCommitDispatch() func() {
 
 // finishClaim completes a claim the caller just won: apply the rate limit,
 // fire the adapters, and finalize the ledger row with the aggregate outcome.
-func (d *HooksDispatcher) finishClaim(ctx context.Context, h hooks.Hook, evt hooks.Event, je sqlite.JournalEvent, execTrusted map[string]hooks.Decision, execMode string) {
-	outcome := sqlite.OutcomeRateLimited
-	if !d.rateLimited(ctx, h, evt) {
-		outcome = d.fire(ctx, h, evt, je, execTrusted, execMode)
+func (d *HooksDispatcher) finishClaim(ctx context.Context, h hooks.Hook, evt hooks.Event, je sqlite.JournalEvent, execTrusted map[string]hooks.Decision, execMode string, extra ...hooks.Event) {
+	outcome := sqlite.OutcomeDelivered
+	for _, e := range append([]hooks.Event{evt}, extra...) {
+		result := sqlite.OutcomeRateLimited
+		if !d.rateLimited(ctx, h, e) {
+			result = d.fire(ctx, h, e, je, execTrusted, execMode)
+		}
+		if outcome == sqlite.OutcomeDelivered || result == sqlite.OutcomeError {
+			outcome = result
+		}
 	}
 	d.recordOutcome(ctx, h.Name, je, outcome)
 }
@@ -330,11 +344,17 @@ func (d *HooksDispatcher) prepareAdapterDelivery(ctx context.Context, h hooks.Ho
 // encodeDelivery rejects an encoding error before any adapter sees the payload.
 // Its error is terminal and audited, like an adapter failure (FR-19.3/19.7).
 func (d *HooksDispatcher) encodeDelivery(ctx context.Context, h hooks.Hook, evt hooks.Event, je sqlite.JournalEvent) (hooks.Delivery, bool) {
-	eventJSON, err := d.encodeEvent(map[string]any{
+	payload := map[string]any{
 		"seq": je.Seq, "event": evt.Name, "node_id": evt.NodeID,
 		"author": evt.Author, "to": evt.ToAgent, "status": evt.StatusTo,
 		"synced": evt.Synced, "hook": h.Name,
-	})
+	}
+	if len(evt.DecisionIDs) > 0 {
+		payload["decision_ids"] = evt.DecisionIDs
+		payload["state"] = evt.DecisionState
+		payload["event_id"] = je.EventID
+	}
+	eventJSON, err := d.encodeEvent(payload)
 	if err != nil {
 		err = fmt.Errorf("encode hook event payload: %w", err)
 		d.logger.Error("hook dispatch: encode event", "hook", h.Name, "seq", je.Seq, "error", err)
@@ -421,6 +441,20 @@ func (a *inboxAdapter) Deliver(ctx context.Context, d hooks.Delivery) error {
 	}
 	if agent == "" {
 		return fmt.Errorf("inbox adapter: hook %q names no to-agent and event has no addressee", d.Hook.Name)
+	}
+	// An inbox delivery refers to the full triggering journal entry. Never
+	// forward that entry to a different recipient for a derived hint.
+	if len(d.Event.DecisionIDs) > 0 {
+		row, ok, err := a.store.ReadJournalEventAt(ctx, d.Event.Seq)
+		if err != nil {
+			return fmt.Errorf("read decision delivery: %w", err)
+		}
+		if !ok || row.EventID != d.JournalEventID {
+			return errHookDeliveryReplaced
+		}
+		if NormalizeEvent(row).ToAgent != agent {
+			return fmt.Errorf("decision hint has a different journal recipient")
+		}
 	}
 	matched, err := a.store.RecordInboxDeliveryEvent(ctx, agent, sqlite.JournalEvent{Seq: d.Event.Seq, EventID: d.JournalEventID}, d.Hook.Name)
 	if err != nil {

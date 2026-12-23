@@ -5,14 +5,11 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
-	"net"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"strconv"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -26,15 +23,9 @@ import (
 // argument; the argument is kept for call-site readability.
 func startFakeServe(t *testing.T, _ int) int {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"status":"ok"}`))
-	}))
-	t.Cleanup(srv.Close)
-	port := srv.Listener.Addr().(*net.TCPAddr).Port
-	mtixDir, err := findMtixDir()
-	require.NoError(t, err)
-	require.NoError(t, publishServeRecord(mtixDir, os.Getpid(), "127.0.0.1", port, time.Unix(0, 0)))
-	t.Cleanup(func() { _ = removeServeRecord(mtixDir, os.Getpid()) })
+	instance := rand.Text()
+	port := decisionTestListener(t, "matching", instance)
+	announceTestInstance(t, port, instance)
 	return port
 }
 

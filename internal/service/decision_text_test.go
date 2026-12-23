@@ -4,6 +4,7 @@
 package service
 
 import (
+	"bytes"
 	"os"
 	"strings"
 	"testing"
@@ -13,7 +14,10 @@ import (
 	"github.com/hyper-swe/mtix/internal/model"
 )
 
-func TestCombiningGraphemeJoiner(t *testing.T) {
+func TestCombiningGraphemeJoiner_Value_IsU034F(t *testing.T) {
+	raw, err := os.ReadFile("decision_text.go")
+	require.NoError(t, err)
+	require.False(t, bytes.Contains(raw, []byte{0xcd, 0x8f}))
 	require.Equal(t, "\u034f", combiningGraphemeJoiner)
 }
 

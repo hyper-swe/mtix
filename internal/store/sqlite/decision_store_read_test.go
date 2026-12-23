@@ -41,6 +41,13 @@ func TestResolveDecisionRef_FullShortAndPrefixIds_ResolveOrRefuse(t *testing.T) 
 	sqlite.SeedDecisionDeleteTestMachineHash(t, db)
 	mustCreateNode(t, s, "MTIX-1", "")
 	a := raiseDecisionAs(t, s, "MTIX-1", "alice", "bob", "a", "")
+	fixed := func(old, id string) string {
+		_, err := db.ExecContext(t.Context(), "UPDATE sync_events SET event_id=? WHERE event_id=?", id, old)
+		require.NoError(t, err)
+		require.NoError(t, s.ReindexDecisions(t.Context()))
+		return id
+	}
+	a = fixed(a, "01900000-1234-7000-8000-000000000001")
 	short := fmt.Sprintf("d-%x", sha256.Sum256([]byte(a)))[:10]
 
 	for name, ref := range map[string]string{"full id": a, "short id": short} {
@@ -57,7 +64,8 @@ func TestResolveDecisionRef_FullShortAndPrefixIds_ResolveOrRefuse(t *testing.T) 
 	require.ErrorIs(t, err, model.ErrNotFound)
 
 	b := raiseDecisionAs(t, s, "MTIX-1", "alice", "bob", "b", "")
-	require.Equal(t, a[:8], b[:8], "ids minted together share their time prefix")
+	b = fixed(b, "01900000-fffe-7000-8000-000000000002")
+	require.Equal(t, a[:8], b[:8])
 	_, err = s.ResolveDecisionRef(t.Context(), a[:8])
 	require.ErrorIs(t, err, sqlite.ErrDecisionAmbiguous)
 	require.ErrorIs(t, err, model.ErrInvalidInput)
@@ -69,29 +77,29 @@ func TestLoadDecisionJournal_ReadsEventsLocalFactsAcksAndDeletes(t *testing.T) {
 	s, db := mutationTestStore(t)
 	sqlite.SeedDecisionDeleteTestMachineHash(t, db)
 	mustCreateNode(t, s, "MTIX-1", "")
-	req := raiseDecisionAs(t, s, "MTIX-1", "alice", "bob", "a", "gate")
-	ans, err := s.WriteDecisionComment(t.Context(), sqlite.DecisionCommentWrite{Target: req, Author: "bob", To: "alice", AckAgent: "bob", AckEvent: req,
+	req := raiseDecisionAs(t, s, "MTIX-1", "agent-a", "user-1", "a", "gate")
+	ans, err := s.WriteDecisionComment(t.Context(), sqlite.DecisionCommentWrite{Target: req, RequestSHA256: provenDigest(t, s, req), Author: "user-1", To: "agent-a", AckAgent: "user-1", AckEvent: req,
 		Build: func(sqlite.DecisionCommentBuild) (sqlite.DecisionCommentBuilt, error) {
 			return sqlite.DecisionCommentBuilt{Payload: answerJSON(t, req, "ak"), Body: "Answer"}, nil
 		}})
 	require.NoError(t, err)
 	at := time.Date(2026, 12, 2, 8, 30, 0, 0, time.UTC)
-	require.NoError(t, s.RecordDecisionAck(t.Context(), req, "bob", "closed", at))
+	require.NoError(t, s.RecordDecisionAck(t.Context(), req, "user-1", "closed", at, nil))
 
 	j, err := s.LoadDecisionJournal(t.Context(), req)
 	require.NoError(t, err)
 	require.Len(t, j.Events, 2)
 	require.Equal(t, req, j.Events[0].EventID, "the request comes first")
-	require.Equal(t, "alice", j.Events[0].Author)
-	require.Equal(t, "bob", j.Events[0].To)
+	require.Equal(t, "agent-a", j.Events[0].Author)
+	require.Equal(t, "user-1", j.Events[0].To)
 	require.Equal(t, ans.EventID, j.Events[1].EventID)
-	require.Equal(t, map[string]string{req: "alice", ans.EventID: "bob"}, j.LocalWrites, "both events were written on this replica")
-	require.Equal(t, []sqlite.DecisionAckRow{{By: "bob", Kind: "closed", At: at}}, j.Acks)
+	require.Equal(t, map[string]string{req: "agent-a", ans.EventID: "user-1"}, j.LocalWrites, "both events were written on this replica")
+	require.Equal(t, []sqlite.DecisionAckRow{{By: "user-1", Kind: "closed", At: at}}, j.Acks)
 	require.False(t, j.TicketMissing)
 	require.False(t, j.Rebuilding)
 	require.Empty(t, j.Deletes)
 
-	require.NoError(t, s.DeleteNode(t.Context(), "MTIX-1", false, "alice"))
+	require.NoError(t, s.DeleteNode(t.Context(), "MTIX-1", false, "agent-a"))
 	j, err = s.LoadDecisionJournal(t.Context(), req)
 	require.NoError(t, err)
 	require.True(t, j.TicketMissing, "the ticket row is gone")
@@ -132,8 +140,14 @@ func TestDecisionIndexQueries_FilterByKeyAddresseeAskerCategoryAndTime(t *testin
 		require.NoError(t, cerr)
 		return n
 	}
-	require.Equal(t, 2, count("alice", time.Now().Add(-time.Hour)))
-	require.Equal(t, 1, count("dave", time.Now().Add(-time.Hour)))
-	require.Equal(t, 0, count("alice", time.Now().Add(time.Hour)), "a request raised before the window does not count")
-	require.Equal(t, 0, count("nobody", time.Now().Add(-time.Hour)))
+	var low, high string
+	require.NoError(t, db.QueryRowContext(t.Context(), "SELECT min(raised_at),max(raised_at) FROM decision_index").Scan(&low, &high))
+	start, err := time.Parse(time.RFC3339Nano, low)
+	require.NoError(t, err)
+	end, err := time.Parse(time.RFC3339Nano, high)
+	require.NoError(t, err)
+	require.Equal(t, 2, count("alice", start))
+	require.Equal(t, 1, count("dave", start))
+	require.Equal(t, 0, count("alice", end.Add(time.Second)), "a request raised before the window does not count")
+	require.Equal(t, 0, count("nobody", start))
 }

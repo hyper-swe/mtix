@@ -114,6 +114,9 @@ func (h Hook) deliverProblem() string {
 }
 
 func isKnownEvent(ev string) bool {
+	if contains(DecisionEvents(), ev) {
+		return true
+	}
 	switch ev {
 	case EventCommentAddressed, EventStatusChanged, EventNodeCreated:
 		return true

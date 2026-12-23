@@ -25,6 +25,7 @@ func TestRegisterAllTools_ZeroToolSet_RegistersEveryCategory(t *testing.T) {
 		"mtix_claim",         // workflow tools
 		"mtix_context",       // context tools
 		"mtix_dep_add",       // dependency tools
+		"mtix_decision_list", // decision tools
 		"mtix_inbox_ack",     // inbox tools
 		"mtix_session_start", // session tools
 		"mtix_stats",         // analytics tools

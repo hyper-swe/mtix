@@ -75,6 +75,7 @@ func registerRootCommands(rootCmd *cobra.Command) {
 		newDecomposeCmd(),
 		newCommentCmd(),
 		newInboxCmd(),
+		newDecisionsCmd(),
 		newDepCmd(),
 		newSearchCmd(),
 		newBoardCmd(),

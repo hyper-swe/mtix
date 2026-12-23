@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/spf13/cobra"
+
 	"github.com/hyper-swe/mtix/internal/model"
 	"github.com/hyper-swe/mtix/internal/service"
 	"github.com/hyper-swe/mtix/internal/store/sqlite"
@@ -57,4 +59,18 @@ func openEnrolGuardedStore(root string, logger *slog.Logger) (*sqlite.Store, err
 // created as given (the worktree enrolment seeds its clone that way).
 func openProjectStore(dbPath, mtixDir string, logger *slog.Logger) (*sqlite.Store, error) {
 	return sqlite.NewWithDecisionTransports(dbPath, logger, decisionTransports(mtixDir))
+}
+
+// onlyDiagnoses reports whether cmd must leave the board as it is: mtix doctor
+// and mtix sync doctor open without repairing a stale decision index. mtix
+// doctor reports the stale index and names the repair.
+func onlyDiagnoses(cmd *cobra.Command) bool {
+	return cmd.Name() == "doctor"
+}
+
+// openProjectStoreForInspection opens a store that enrolment reads before it
+// decides: the open repairs no decision index, so that a refused enrolment
+// leaves the store as it was (MTIX-219). A write through it still indexes.
+func openProjectStoreForInspection(dbPath, mtixDir string, logger *slog.Logger) (*sqlite.Store, error) {
+	return sqlite.NewForDiagnosis(dbPath, logger, decisionTransports(mtixDir))
 }

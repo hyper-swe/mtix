@@ -6,6 +6,7 @@ package sqlite_test
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,6 +23,106 @@ func requestJSON(t *testing.T, ticket model.DecisionTicket, key string) []byte {
 	})
 	require.NoError(t, err)
 	return raw
+}
+
+// provenDigest is the digest of the request an answer is written for.
+func provenDigest(t *testing.T, s *sqlite.Store, id string) string {
+	t.Helper()
+	j, err := s.LoadDecisionJournal(t.Context(), id)
+	require.NoError(t, err)
+	d, err := model.DecodeDecision(j.Events[0].Decision, j.Events[0].Author, false)
+	require.NoError(t, err)
+	return d.PayloadSHA256
+}
+
+// MTIX-219.54 tests 21 and 22: an answer is stored only for the request that
+// was validated, and never without one.
+func TestWriteDecisionComment_UnprovenRequest_IsRefused(t *testing.T) {
+	f := newDecisionDamageFixture(t)
+	cases := map[string]struct {
+		target, digest string
+		is             error
+	}{
+		"changed": {f.req, strings.Repeat("0", 64), sqlite.ErrDecisionRequestChanged},
+		"absent":  {"no-such-event", strings.Repeat("0", 64), sqlite.ErrDecisionRequestChanged},
+		"missing": {f.req, "", model.ErrInvalidInput},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			before := f.stored(t)
+			_, err := f.s.WriteDecisionComment(t.Context(), sqlite.DecisionCommentWrite{Target: tc.target, Author: "carol", To: "alice", RequestSHA256: tc.digest,
+				Build: func(sqlite.DecisionCommentBuild) (sqlite.DecisionCommentBuilt, error) {
+					return sqlite.DecisionCommentBuilt{Payload: answerJSON(t, f.req, "u-"+name), Body: "Answer"}, nil
+				}})
+			require.ErrorIs(t, err, tc.is)
+			require.Equal(t, before, f.stored(t), "a refused answer stores nothing")
+		})
+	}
+	// Test 22, an invalid request: the digest matches what was validated, but
+	// the stored request no longer passes validation.
+	t.Run("invalid", func(t *testing.T) {
+		g := newDecisionDamageFixture(t)
+		digest := provenDigest(t, g.s, g.req)
+		g.damage(t, "UPDATE sync_events SET payload = json_set(payload, '$.decision.v', 2) WHERE event_id = '"+g.req+"'")
+		before := g.stored(t)
+		_, err := g.s.WriteDecisionComment(t.Context(), sqlite.DecisionCommentWrite{Target: g.req, Author: "carol", To: "alice", RequestSHA256: digest,
+			Build: func(sqlite.DecisionCommentBuild) (sqlite.DecisionCommentBuilt, error) {
+				return sqlite.DecisionCommentBuilt{Payload: answerJSON(t, g.req, "u-invalid"), Body: "Answer"}, nil
+			}})
+		require.ErrorIs(t, err, sqlite.ErrDecisionRequestChanged)
+		require.Equal(t, before, g.stored(t), "a refused answer stores nothing")
+	})
+}
+
+// stored counts the rows a write can add: events, local rows, proofs, acks.
+func (f decisionDamageFixture) stored(t *testing.T) (counts string) {
+	t.Helper()
+	require.NoError(t, f.db.QueryRowContext(t.Context(), `SELECT (SELECT count(*) FROM sync_events)||'/'||(SELECT count(*) FROM decision_local_writes)||'/'||
+		(SELECT count(*) FROM decision_local_proofs)||'/'||(SELECT count(*) FROM agent_inbox_ack)`).Scan(&counts))
+	return counts
+}
+
+// MTIX-219.54 test 21: a confirmed answer meets the check of the validated
+// request first. A changed question is a conflict; a change of the comment
+// text alone leaves the decision object as it was and fails the confirmation.
+func TestWriteDecisionComment_ConfirmedRequestChanged(t *testing.T) {
+	stale := errors.New("the confirmation is stale")
+	for name, tc := range map[string]struct {
+		path string
+		is   error
+	}{
+		"question":     {"$.decision.question", sqlite.ErrDecisionRequestChanged},
+		"comment text": {"$.body", stale},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newDecisionDamageFixture(t)
+			digest := provenDigest(t, f.s, f.req)
+			f.damage(t, "UPDATE sync_events SET payload = json_set(payload, '"+tc.path+"', 'changed') WHERE event_id = '"+f.req+"'")
+			before := f.stored(t)
+			_, err := f.s.WriteDecisionComment(t.Context(), sqlite.DecisionCommentWrite{Target: f.req, Author: "carol", To: "alice", RequestSHA256: digest,
+				CheckRequest: func(_, _, _ string) error { return stale },
+				Build: func(sqlite.DecisionCommentBuild) (sqlite.DecisionCommentBuilt, error) {
+					return sqlite.DecisionCommentBuilt{Payload: answerJSON(t, f.req, "u-confirmed"), Body: "Answer"}, nil
+				}})
+			require.ErrorIs(t, err, tc.is)
+			require.Equal(t, before, f.stored(t))
+		})
+	}
+}
+
+// MTIX-219.54: the request is compared before the fence, so a changed request
+// is refused even when the fence has moved too and would ask for a redo.
+func TestWriteDecisionComment_ChangedRequestAndMovedFence_IsRefused(t *testing.T) {
+	s, card, fence := fenceBoard(t)
+	moved := fence("viewer-1", "agent-b")
+	fenceRaise(t, s, "agent-b", "rk2")
+	_, err := s.WriteDecisionComment(t.Context(), sqlite.DecisionCommentWrite{Target: card, Author: "user-1", To: "agent-a",
+		Fence: moved, RequestSHA256: strings.Repeat("0", 64),
+		Build: func(sqlite.DecisionCommentBuild) (sqlite.DecisionCommentBuilt, error) {
+			return sqlite.DecisionCommentBuilt{Payload: answerJSON(t, card, "ak"), Body: "Answer"}, nil
+		}})
+	require.ErrorIs(t, err, sqlite.ErrDecisionRequestChanged)
+	require.NotErrorIs(t, err, sqlite.ErrDecisionFenceMoved)
 }
 
 func answerJSON(t *testing.T, target, key string) []byte {
@@ -89,7 +190,7 @@ func TestFindDecisionEventsByKey_ReturnsTheRequestEachEventBelongsTo(t *testing.
 	sqlite.SeedDecisionDeleteTestMachineHash(t, db)
 	mustCreateNode(t, s, "MTIX-1", "")
 	req := raiseDecision(t, s, "MTIX-1", "rk")
-	ans, err := s.WriteDecisionComment(t.Context(), sqlite.DecisionCommentWrite{Target: req, Author: "bob", To: "alice", AckAgent: "bob", AckEvent: req,
+	ans, err := s.WriteDecisionComment(t.Context(), sqlite.DecisionCommentWrite{Target: req, RequestSHA256: provenDigest(t, s, req), Author: "bob", To: "alice", AckAgent: "bob", AckEvent: req,
 		Build: func(sqlite.DecisionCommentBuild) (sqlite.DecisionCommentBuilt, error) {
 			return sqlite.DecisionCommentBuilt{Payload: answerJSON(t, req, "ak"), Body: "Answer"}, nil
 		}})
@@ -140,11 +241,11 @@ func TestRecordDecisionAck_LatestTimeWins(t *testing.T) {
 	s, db := mutationTestStore(t)
 	sqlite.SeedDecisionDeleteTestMachineHash(t, db)
 	mustCreateNode(t, s, "MTIX-1", "")
-	req := raiseDecision(t, s, "MTIX-1", "rk")
+	req := raiseDecisionAs(t, s, "MTIX-1", "agent-a", "user-1", "rk", "")
 	first := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	second := first.Add(time.Hour)
-	require.NoError(t, s.RecordDecisionAck(t.Context(), req, "bob", "set_aside", first))
-	require.NoError(t, s.RecordDecisionAck(t.Context(), req, "bob", "set_aside", second))
+	require.NoError(t, s.RecordDecisionAck(t.Context(), req, "user-1", "set_aside", first, nil))
+	require.NoError(t, s.RecordDecisionAck(t.Context(), req, "user-1", "set_aside", second, nil))
 	j, err := s.LoadDecisionJournal(t.Context(), req)
 	require.NoError(t, err)
 	require.Len(t, j.Acks, 1)

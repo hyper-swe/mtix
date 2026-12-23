@@ -23,6 +23,7 @@ var ErrDecisionUnsupported = fmt.Errorf("unsupported decision: %w", ErrInvalidIn
 
 // DecodedDecision retains the canonical digests and the raw duplicate-member signal.
 // Inspect Payload.Kind and Target when routing an invalid or unsupported event.
+// See ADR-008 section 3.2 (MTIX-219.4).
 type DecodedDecision struct {
 	Payload        DecisionPayload
 	PayloadSHA256  string
@@ -65,8 +66,10 @@ func readDecision(fields map[string]any, author string) (DecisionPayload, error)
 	o := decisionObject{decisionValue{fields, "decision", &err}, fields}
 	// Preserve routing information even for future or malformed payloads.
 	kind, _ := fields["kind"].(string)
-	target, _ := fields["target"].(string)
-	p := DecisionPayload{DecisionHeader: DecisionHeader{Kind: kind}, Target: target}
+	p := DecisionPayload{DecisionHeader: DecisionHeader{Kind: kind}}
+	if kind != "request" {
+		p.Target, _ = fields["target"].(string)
+	}
 	v, ok := fields["v"].(float64)
 	if !ok || math.Trunc(v) != v || v < 1 {
 		return p, decisionInvalid("v")
@@ -190,6 +193,13 @@ func ValidateDecisionAnswer(request, answer DecisionPayload, normalize DecisionN
 	if len(request.Options) == 0 {
 		if answer.Option != "" || input != "" || note == "" {
 			return decisionInvalid("free-text answer")
+		}
+		return nil
+	}
+	// An own answer (MTIX-219.76): words instead of a listed option.
+	if answer.Option == "" {
+		if input != "" || note == "" {
+			return decisionInvalid("own answer")
 		}
 		return nil
 	}

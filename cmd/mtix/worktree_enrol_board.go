@@ -28,11 +28,18 @@ func boardFilePath(root string) string { return filepath.Join(root, ".mtix", "ta
 // export carries this build's version, so the export is the one the real
 // tasks.json is written from (MTIX-112.17.16.6).
 func withBoardStore(logger *slog.Logger, root, dataDir string, fn func(*sqlite.Store) error) error {
+	return withBoardStoreVia(withStoreAt, logger, root, dataDir, fn)
+}
+
+// withBoardStoreVia is withBoardStore over either way of opening a store.
+func withBoardStoreVia(via func(*slog.Logger, string, string, func(*sqlite.Store) error) error,
+	logger *slog.Logger, root, dataDir string, fn func(*sqlite.Store) error,
+) error {
 	cfg, err := service.NewConfigService(filepath.Join(root, ".mtix", "config.yaml"))
 	if err != nil {
 		return fmt.Errorf("load the worktree config: %w", err)
 	}
-	return withStoreAt(logger, dataDir, filepath.Join(root, ".mtix"), func(st *sqlite.Store) error {
+	return via(logger, dataDir, filepath.Join(root, ".mtix"), func(st *sqlite.Store) error {
 		st.SetHistoryExportSource(cfg.HistoryExport)
 		st.SetProgressWeightedSource(cfg.ProgressWeighted)
 		st.SetWriterVersion(version)
@@ -302,7 +309,7 @@ func lostLocalValues(ctx context.Context, logger *slog.Logger, root, asideDir st
 // clone, the real clone, and the scratch clone of the verify after the swap. It
 // contacts the hub once per enrolment step and keeps no timer.
 func preflightBoard(ctx context.Context, logger *slog.Logger, root string, dial hubDialer) (finding *service.BoardFinding, err error) {
-	err = withBoardStore(logger, root, worktreeDataDir(root), func(local *sqlite.Store) error {
+	err = withBoardStoreVia(withInspectedStore, logger, root, worktreeDataDir(root), func(local *sqlite.Store) error {
 		var e error
 		if finding, e = boardFileFinding(ctx, boardFilePath(root), local); e != nil || finding != nil {
 			return e

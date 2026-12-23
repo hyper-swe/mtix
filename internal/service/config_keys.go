@@ -9,7 +9,7 @@ import (
 	"github.com/hyper-swe/mtix/internal/relay/segment"
 )
 
-// validConfigKeys lists the 45 workspace keys per FR-11.2. Host wake keys
+// validConfigKeys lists the 49 workspace keys per FR-11.2. Host wake keys
 // are supplied separately by model.WakeSettingDefaults (FR-20.3).
 //
 // The sync.relay.* family configures the FR-21 file transport, which is
@@ -19,53 +19,58 @@ import (
 // its own settings rather than the hub's: the daemon's tick and a
 // shared medium's propagation are unrelated concerns (D-R12).
 var validConfigKeys = map[string]bool{
-	"prefix":                       true,
-	"author_id":                    true,
-	"mcp.read_only":                true,
-	"api.bind":                     true,
-	"api.http_port":                true,
-	"api.grpc_port":                true,
-	"api.rate_limit":               true,
-	"mcp.enabled":                  true,
-	"mcp.transport":                true,
-	"data.dir":                     true,
-	"data.soft_delete_retention":   true,
-	"history.export":               true,
-	"history.max_entries_per_task": true,
-	"sync.enabled":                 true,
-	"sync.endpoint":                true,
-	"sync.team_id":                 true,
-	"sync.max_lamport_jump":        true,
-	"sync.auto_sync":               true,
-	"sync.interval":                true,
-	"sync.keep_roles":              true,
-	"sync.hub_contact":             true, // MTIX-112.20.1
-	"sync.push_on_addressed_send":  true, // MTIX-112.20.1
-	"sync.listen":                  true, // MTIX-112.20.1
-	"sync.listen_interval":         true, // MTIX-112.20.1
-	"sync.listen_max_idle":         true, // MTIX-112.20.1
-	"sync.relay.dir":               true,
-	"sync.relay.peer_id":           true,
-	"sync.relay.poll_interval":     true,
-	"sync.relay.retention_days":    true,
-	"sync.relay.silent_peer_days":  true,
-	"sync.relay.max_segment_bytes": true,
-	"sync.relay.require_auth":      true,
-	"agent.heartbeat_interval":     true,
-	"agent.stale_threshold":        true,
-	"agent.session_timeout":        true,
-	"agent.stuck_timeout":          true,
-	"agent.id_pattern":             true,
-	"agent.auto_claim":             true,
-	"context.token_estimator":      true,
-	"logging.file":                 true,
-	"logging.level":                true,
-	"daemon.log.max_size":          true, // MTIX-259.2
-	"daemon.log.keep":              true, // MTIX-259.2
-	"progress.weighted":            true,
-	"ui.default_depth":             true,
-	"ui.collapse_done":             true,
-	"ui.theme":                     true,
+	"prefix":                          true,
+	"author_id":                       true,
+	"mcp.read_only":                   true,
+	"api.bind":                        true,
+	"api.http_port":                   true,
+	"api.grpc_port":                   true,
+	"api.rate_limit":                  true,
+	"mcp.enabled":                     true,
+	"mcp.transport":                   true,
+	"data.dir":                        true,
+	"data.soft_delete_retention":      true,
+	"history.export":                  true,
+	"history.max_entries_per_task":    true,
+	"sync.enabled":                    true,
+	"sync.endpoint":                   true,
+	"sync.team_id":                    true,
+	"sync.max_lamport_jump":           true,
+	"sync.auto_sync":                  true,
+	"sync.interval":                   true,
+	"sync.keep_roles":                 true,
+	"sync.hub_contact":                true, // MTIX-112.20.1
+	"sync.push_on_addressed_send":     true, // MTIX-112.20.1
+	"sync.listen":                     true, // MTIX-112.20.1
+	"sync.listen_interval":            true, // MTIX-112.20.1
+	"sync.listen_max_idle":            true, // MTIX-112.20.1
+	"sync.relay.dir":                  true,
+	"sync.relay.peer_id":              true,
+	"sync.relay.poll_interval":        true,
+	"sync.relay.retention_days":       true,
+	"sync.relay.silent_peer_days":     true,
+	"sync.relay.max_segment_bytes":    true,
+	"sync.relay.require_auth":         true,
+	"agent.heartbeat_interval":        true,
+	"agent.stale_threshold":           true,
+	"agent.session_timeout":           true,
+	"agent.stuck_timeout":             true,
+	"agent.id_pattern":                true,
+	"agent.auto_claim":                true,
+	"context.token_estimator":         true,
+	"logging.file":                    true,
+	"logging.level":                   true,
+	"daemon.log.max_size":             true, // MTIX-259.2
+	"daemon.log.keep":                 true, // MTIX-259.2
+	"progress.weighted":               true,
+	"ui.default_depth":                true,
+	"ui.collapse_done":                true,
+	"ui.theme":                        true,
+	"decisions.awaiting_outcome_days": true,
+	"decisions.max_refusals":          true,
+	"decisions.legacy_window":         true, // MTIX-219.22
+	"decisions.show_legacy":           true, // MTIX-219.22
+	"decisions.answer_as":             true,
 }
 
 // valueValidators check a value before it is stored, for keys where a
@@ -125,6 +130,8 @@ var valueValidators = map[string]func(string) error{
 	},
 	"history.export":               validateHistoryExport,     // MTIX-95.31.19.5
 	"history.max_entries_per_task": validateHistoryMaxEntries, // MTIX-95.31.19.4
+	"decisions.legacy_window":      validateLegacyWindow,      // MTIX-219.22
+	"decisions.show_legacy":        validateShowLegacy,        // MTIX-219.22
 }
 
 // serverRestartKeys are keys that affect a running server and require restart.
@@ -143,6 +150,7 @@ var serverRestartKeys = map[string]bool{
 var configDefaults = map[string]string{
 	"prefix":                       "PROJ",
 	"author_id":                    "",
+	"decisions.answer_as":          "",
 	"mcp.read_only":                "false",
 	"api.bind":                     "127.0.0.1",
 	"api.http_port":                "6849",
@@ -208,4 +216,8 @@ var configDefaults = map[string]string{
 	"ui.default_depth":    "3",
 	"ui.collapse_done":    "false",
 	"ui.theme":            "system",
+	// ADR-008 section 10 (MTIX-219.22): legacy DECISION NEEDED: entries.
+	"decisions.awaiting_outcome_days": "3",
+	"decisions.legacy_window":         "14d",
+	"decisions.show_legacy":           "true",
 }

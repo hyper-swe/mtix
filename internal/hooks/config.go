@@ -83,6 +83,8 @@ type AppendFileConfig struct {
 // against. It is derived from a sync_events row (op_type + payload) by
 // NormalizeEvent, so the matcher never touches storage or wire formats.
 type Event struct {
+	DecisionIDs   []string
+	DecisionState string
 	// Seq is the journal rowid — the event's local identity, used by the inbox
 	// adapter to record a delivery. Zero for a synthetic event (e.g. a dry-run).
 	Seq int64
@@ -102,4 +104,9 @@ type Event struct {
 	// ViaHook names the hook whose exec produced this event, if any — a
 	// via-hook event never re-triggers the same hook (loop prevention, 47.7).
 	ViaHook string
+}
+
+// DecisionEvents lists the supported decision transitions.
+func DecisionEvents() []string {
+	return []string{"decision.raised", "decision.answered", "decision.conflicted", "decision.outcome", "decision.withdrawn", "decision.superseded"}
 }

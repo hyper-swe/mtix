@@ -44,6 +44,15 @@ const STATUS_BG: Record<Status, string> = {
   invalidated: "var(--color-status-invalidated-bg)",
 };
 
+/** Non-interactive status for records without ticket transitions. */
+export function StatusPill({ status, label }: { status: Status; label: string }) {
+  return <strong className="inline-flex items-center gap-1.5 rounded-sm px-2 py-0.5 text-xs font-medium text-[var(--color-text-primary)]"
+    style={{ backgroundColor: STATUS_BG[status] }}>
+    <span aria-hidden="true" className="size-2 rounded-full" style={{ backgroundColor: `var(--color-status-${status.replace("_", "-")})` }} />
+    {label}
+  </strong>;
+}
+
 export interface StatusBadgeProps {
   /** Current status. */
   status: Status;

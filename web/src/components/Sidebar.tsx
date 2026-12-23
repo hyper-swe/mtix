@@ -12,7 +12,7 @@ interface SidebarProps {
  * Contains tree navigation, views, and filters.
  */
 export function Sidebar({ nodeStore, onClose }: SidebarProps) {
-  const { view, navigateTo, selectNode } = useNavigation();
+  const { view, navigateTo, selectNode, decisionsAvailable, decisionCount } = useNavigation();
 
   const treeItems = nodeStore.flatTree();
 
@@ -70,6 +70,15 @@ export function Sidebar({ nodeStore, onClose }: SidebarProps) {
           active={view === "kanban"}
           onClick={() => navigateTo("kanban")}
         />
+        {decisionsAvailable && (
+          <NavItem
+            icon={<DecisionIcon />}
+            label="Decisions Board"
+            count={decisionCount}
+            active={view === "decisions"}
+            onClick={() => navigateTo("decisions")}
+          />
+        )}
         <NavItem
           icon={<StaleIcon />}
           label="Stale Board"
@@ -130,11 +139,13 @@ function SectionLabel({ children }: { children: React.ReactNode }) {
 function NavItem({
   icon,
   label,
+  count = 0,
   active = false,
   onClick,
 }: {
   icon: React.ReactNode;
   label: string;
+  count?: number;
   active?: boolean;
   onClick?: () => void;
 }) {
@@ -159,6 +170,8 @@ function NavItem({
         {icon}
       </span>
       {label}
+      {count > 0 && <span className="ml-auto text-xs px-1.5 rounded-full" aria-label={count + " waiting for your answer"}
+        style={{ backgroundColor: "var(--color-accent-muted)", color: "var(--color-text-primary)" }}>{count}</span>}
     </button>
   );
 }
@@ -210,6 +223,15 @@ function AgentIcon() {
     <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round">
       <circle cx="7" cy="5" r="3" />
       <path d="M2 13c0-2.8 2.2-5 5-5s5 2.2 5 5" />
+    </svg>
+  );
+}
+
+function DecisionIcon() {
+  return (
+    <svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M3 1.5h8a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5H6L2.5 13v-2.6A1.5 1.5 0 0 1 1.5 9V3A1.5 1.5 0 0 1 3 1.5Z" />
+      <path d="m4.5 6 1.7 1.7 3.4-3.4" />
     </svg>
   );
 }

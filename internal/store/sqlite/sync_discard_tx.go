@@ -16,8 +16,8 @@ func clearDiscardedJournal(ctx context.Context, tx *sql.Tx) error {
 		`DELETE FROM applied_events`,
 		`DELETE FROM sync_sweep_pending`,
 		`DELETE FROM sync_quarantine`, // pulled rows: pulled again (MTIX-95.11); push holds: their events go below (MTIX-95.12)
-		// Remove provenance only for identities actually discarded by this wipe.
-		`DELETE FROM decision_local_writes WHERE event_id IN (SELECT event_id FROM sync_events)`,
+		// decision_local_writes and decision_local_proofs stay: a pulled copy
+		// counts as own only while it matches its proof (MTIX-219.54).
 		`DELETE FROM sync_events`,
 		// The inbox bookkeeping is keyed to sync_events.rowid, and
 		// sync_events has no AUTOINCREMENT: once the journal is

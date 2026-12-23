@@ -6,6 +6,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/hyper-swe/mtix/internal/model"
@@ -13,17 +14,36 @@ import (
 
 // Answer writes an answer (ADR-008 sections 4.4, 5.3). Every refusal happens
 // before any write, and the request's inbox ack rides the same transaction.
+// A concurrent write to the card redoes every check (MTIX-219.46).
 func (s *DecisionService) Answer(ctx context.Context, r AnswerRequest) (DecisionResult, error) {
 	if err := requireDecisionIdentity(r.Author); err != nil {
 		return DecisionResult{}, err
 	}
-	l, err := s.load(ctx, r.Ref)
+	return s.fenced("decision "+r.Ref, func() (DecisionResult, error) { return s.answerOnce(ctx, r) })
+}
+
+func (s *DecisionService) answerOnce(ctx context.Context, r AnswerRequest) (DecisionResult, error) {
+	l, err := s.loadForWrite(ctx, r.Ref, r.Author)
+	if err != nil {
+		return DecisionResult{}, err
+	}
+	err = l.checkConfirmation(r.Confirmed)
 	if err != nil {
 		return DecisionResult{}, err
 	}
 	prior, err := s.retried(ctx, r.Author, r.RequestKey, "answer", l)
 	if prior != nil {
-		return *prior, nil
+		// A rewrite can reuse the event id between the snapshot and key
+		// lookup. Retry the journal read once, checking the key both times.
+		if result, matchErr := l.repeatedAnswer(*prior, r, true); matchErr == nil {
+			return result, nil
+		}
+		l, err = s.loadByID(ctx, prior.DecisionID)
+		if err != nil {
+			return DecisionResult{}, err
+		}
+		prior.State = l.card.State
+		return l.repeatedAnswer(*prior, r, true)
 	}
 	if err != nil {
 		return DecisionResult{}, err
@@ -37,9 +57,41 @@ func (s *DecisionService) Answer(ctx context.Context, r AnswerRequest) (Decision
 		return DecisionResult{}, err
 	}
 	if own != "" {
-		return DecisionResult{EventID: own, DecisionID: l.rec.ID, State: l.card.State, Idempotent: true}, nil
+		res := DecisionResult{EventID: own, DecisionID: l.rec.ID, State: l.card.State, Idempotent: true}
+		return l.repeatedAnswer(res, r, false)
 	}
 	return s.writeAnswer(ctx, l, r)
+}
+
+// checkConfirmation verifies that the caller confirmed this exact request.
+func (l loaded) checkConfirmation(v *DecisionView) error {
+	if v == nil {
+		return nil
+	}
+	if v.ID != l.rec.ID || v.requestBody == "" || v.requestBody != l.rec.requestBody || v.Asker != l.asker() || v.NodeID != l.rec.NodeID {
+		return staleConfirmation()
+	}
+	return nil
+}
+
+// A fresh-key duplicate has already passed ownAnswer's normalized comparison.
+// A key replay returns the earlier result even if the submitted fields differ.
+func (l loaded) repeatedAnswer(res DecisionResult, r AnswerRequest, replay bool) (DecisionResult, error) {
+	for i := range l.rec.Events {
+		e := &l.rec.Events[i]
+		if e.ID != res.EventID || e.Author != r.Author || e.Payload.Target != res.DecisionID || e.Payload.DecisionAnswer == nil || e.DecodeErr != nil {
+			continue
+		}
+		if replay && e.Payload.RequestKey != r.RequestKey {
+			continue
+		}
+		stored, sent := e.Payload.DecisionAnswer, r.Answer
+		different := replay && (stored.Option != sent.Option || stored.InputValue != sent.InputValue ||
+			stored.Note != sent.Note || !slices.Equal(stored.OpenedLinks, sent.OpenedLinks))
+		res.Repeat = &AnswerRepeat{Event: *e, KeyReplay: replay, Different: different}
+		return res, nil
+	}
+	return DecisionResult{}, decisionFail(DecisionInvalidInput, "look again with mtix decisions show", "earlier answer unavailable in this snapshot")
 }
 
 // checkAnswerable runs every refusal that precedes an answer write: closed or
@@ -51,10 +103,15 @@ func checkAnswerable(l loaded, r AnswerRequest) (decisionAnswerValue, error) {
 	if l.card.State == DecisionApplied {
 		return decisionAnswerValue{}, decisionFail(DecisionAppliedCode, "", "decision %s is already applied", DecisionShortID(l.rec.ID))
 	}
+	// Rechecked on every fence retry, after key replay. Answers made on
+	// another board copy can still arrive by sync and conflict (ADR-008).
+	if r.OnlyOpen && l.card.State != DecisionOpen {
+		return decisionAnswerValue{}, l.answeredElsewhere()
+	}
 	if err := checkAnswerAuthority(l, r); err != nil {
 		return decisionAnswerValue{}, err
 	}
-	return checkAnswerContent(l, r.Answer)
+	return checkAnswerContent(l, r.Answer, r.OwnAnswer)
 }
 
 // writeAnswer builds the answer payload and writes it with the request's ack.
@@ -64,11 +121,60 @@ func (s *DecisionService) writeAnswer(ctx context.Context, l loaded, r AnswerReq
 	if err != nil {
 		return DecisionResult{}, err
 	}
-	body := fmt.Sprintf("Answer to your decision %s: option %s; decider %s (%s, declared); channel %s. Confirm with: mtix decisions show %s --json",
-		DecisionShortID(l.rec.ID), r.Answer.Option, r.Author, r.Answer.Decider.Kind, r.Answer.Channel, DecisionShortID(l.rec.ID))
-	w := DecisionWrite{Author: r.Author, To: l.asker(), AckAgent: r.Author, AckEvent: l.rec.ID,
+	body := fmt.Sprintf("Answer to your decision %s: %s; decider %s (%s, declared); channel %s. Confirm with: mtix decisions show %s --json",
+		DecisionShortID(l.rec.ID), l.mailChoice(r.Answer.Option), r.Author, r.Answer.Decider.Kind, r.Answer.Channel, DecisionShortID(l.rec.ID))
+	w := DecisionWrite{Author: r.Author, To: l.asker(), AckAgent: r.Author, AckEvent: l.rec.ID, RequestSHA256: l.req.PayloadSHA256,
 		Build: func(DecisionBuild) (DecisionBuilt, error) { return DecisionBuilt{Payload: raw, Body: body}, nil }}
+	if v := r.Confirmed; v != nil {
+		w.CheckRequest = func(author, node, body string) error {
+			if author != v.Asker || node != v.NodeID || body != v.requestBody {
+				return staleConfirmation()
+			}
+			return nil
+		}
+	}
 	return s.write(ctx, l, w, "answer")
+}
+
+// Answer forms (the answer_form display field). The form has no effect on
+// state: a listed option, plain text on a card without options, or an own
+// answer on a card that lists options (MTIX-219.76).
+const (
+	AnswerFormOption   = "option"
+	AnswerFormFreeText = "free_text"
+	AnswerFormOwn      = "own"
+)
+
+func (l loaded) answerForm(option string) string {
+	switch {
+	case option != "":
+		return AnswerFormOption
+	case l.req.Payload.DecisionRequest == nil || len(l.req.Payload.Options) == 0:
+		return AnswerFormFreeText
+	}
+	return AnswerFormOwn
+}
+
+// mailChoice says in the asker's mail line what was chosen. It never carries
+// the note.
+func (l loaded) mailChoice(option string) string {
+	switch l.answerForm(option) {
+	case AnswerFormOwn:
+		return "own answer, none of the listed options"
+	case AnswerFormFreeText:
+		return "free text"
+	}
+	return "option " + option
+}
+
+func staleConfirmation() error {
+	return decisionFail(DecisionInvalidInput, "look again with mtix decisions show", "decision changed; look again before answering")
+}
+
+// staleConfirmationConflict refuses a write whose request changed after it
+// was validated (MTIX-219.54).
+func staleConfirmationConflict() error {
+	return decisionFail(DecisionConflict, "look again with mtix decisions show", "decision changed; look again before answering")
 }
 
 // isUserChannel reports the channels a person answers through (ADR-008 5.2).
@@ -104,7 +210,7 @@ func checkAnswerAuthority(l loaded, r AnswerRequest) error {
 
 // checkAnswerContent validates links, option, input and note, and returns the
 // normalised answer value used for duplicate detection.
-func checkAnswerContent(l loaded, a model.DecisionAnswer) (decisionAnswerValue, error) {
+func checkAnswerContent(l loaded, a model.DecisionAnswer, ownAnswer bool) (decisionAnswerValue, error) {
 	req := l.req.Payload.DecisionRequest
 	if err := checkLinksOpened(req.Links, a.OpenedLinks); err != nil {
 		return decisionAnswerValue{}, err
@@ -114,8 +220,14 @@ func checkAnswerContent(l loaded, a model.DecisionAnswer) (decisionAnswerValue, 
 	if ierr != nil || nerr != nil {
 		return decisionAnswerValue{}, decisionFail(DecisionInvalidInput, "", "answer text cannot be normalised")
 	}
-	if len(req.Options) == 0 && note == "" {
+	if err := checkOwnAnswer(len(req.Options) > 0, ownAnswer, a); err != nil {
+		return decisionAnswerValue{}, err
+	}
+	if note == "" && len(req.Options) == 0 {
 		return decisionAnswerValue{}, decisionFail(DecisionNoteRequired, "", "a free-text decision needs a note")
+	}
+	if note == "" && a.Option == "" {
+		return decisionAnswerValue{}, decisionFail(DecisionNoteRequired, "", "an own answer needs a note")
 	}
 	if err := checkOptionNeeds(req.Options, a.Option, input, note); err != nil {
 		return decisionAnswerValue{}, err
@@ -124,6 +236,37 @@ func checkAnswerContent(l loaded, a model.DecisionAnswer) (decisionAnswerValue, 
 		return decisionAnswerValue{}, decisionFail(DecisionInvalidInput, "", "%v", err)
 	}
 	return decisionAnswerValue{option: a.Option, input: input, note: note}, nil
+}
+
+// CheckOwnAnswer runs the own-answer input rules against a previewed card, so
+// a prompt never asks a person to confirm what Answer then refuses. Answer
+// checks them again.
+func CheckOwnAnswer(v DecisionView, own bool, a model.DecisionAnswer) error {
+	if v.Request == nil {
+		return nil
+	}
+	if err := checkOwnAnswer(len(v.Request.Options) > 0, own, a); err != nil {
+		return err
+	}
+	if note, err := NormalizeDecisionText(a.Note); own && err == nil && note == "" {
+		return decisionFail(DecisionNoteRequired, "", "an own answer needs a note")
+	}
+	return nil
+}
+
+// checkOwnAnswer holds the input rules of MTIX-219.76. On a card with options
+// an answer without one must say that it is an own answer, so a lost option
+// field never becomes an answer.
+func checkOwnAnswer(listed, own bool, a model.DecisionAnswer) error {
+	switch {
+	case own && (a.Option != "" || a.InputValue != ""):
+		return decisionFail(DecisionInvalidInput, "send the words as the note", "an own answer takes no option and no input value")
+	case own && !listed:
+		return decisionFail(DecisionInvalidInput, "answer with the note alone", "this decision lists no options")
+	case listed && !own && a.Option == "":
+		return decisionFail(DecisionInvalidInput, "choose an option, or say that this is your own answer", "no option chosen")
+	}
+	return nil
 }
 
 // checkLinksOpened refuses an answer while a link marked open-before-answer is unopened.
@@ -188,4 +331,23 @@ func (l loaded) answerAuthor(id string) string {
 		}
 	}
 	return ""
+}
+
+func (l loaded) answeredElsewhere() error {
+	for _, e := range l.rec.Events {
+		if e.ID != l.card.EffectiveAnswer && !slices.Contains(l.card.ConflictingAnswers, e.ID) {
+			continue
+		}
+		if a := e.Payload.DecisionAnswer; a != nil && e.DecodeErr == nil && !e.Redacted {
+			choice := a.Option
+			switch l.answerForm(choice) {
+			case AnswerFormOwn:
+				choice = "own answer"
+			case AnswerFormFreeText:
+				choice = "free text"
+			}
+			return decisionFail(DecisionConflict, "", "answered elsewhere by %s: %s", e.Author, choice)
+		}
+	}
+	return decisionFail(DecisionConflict, "", "answered elsewhere")
 }

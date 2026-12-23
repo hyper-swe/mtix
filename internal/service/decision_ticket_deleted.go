@@ -11,12 +11,26 @@ type DecisionDelete struct {
 	UID, NodeID string
 	Path        *string
 	Cascade     bool
+	// Who recorded the delete, for display only: the fold reads neither
+	// (MTIX-219.23). Empty where the caller has no use for them.
+	EventID, Author string
+	Row             int64 // its journal row on this replica; history paging only
 }
 
 // DecisionTicketDeleted implements ADR-008 §3.5 (MTIX-219 decisions feature; no
 // FR number is assigned in REQUIREMENTS.md yet) for an A1-validated snapshot.
 // A UID match anywhere takes precedence over every path-only match.
 func DecisionTicketDeleted(ticket model.DecisionTicket, deletes []DecisionDelete) (deleted, byPath bool) {
+	matched, byPath := matchingTicketDeletes(ticket, deletes)
+	return len(matched) > 0, byPath
+}
+
+// matchingTicketDeletes returns the deletes that make the predicate hold: every
+// UID match anywhere in the chain, or, only when there is none, every permitted
+// path match. byPath reports the second case. A delete that matches at more
+// than one place in the chain can appear more than once.
+func matchingTicketDeletes(ticket model.DecisionTicket, deletes []DecisionDelete) (matched []DecisionDelete, byPath bool) {
+	var paths []DecisionDelete
 	for i, path := range ticket.Paths {
 		uid := ticket.UID
 		if i > 0 {
@@ -27,14 +41,16 @@ func DecisionTicketDeleted(ticket model.DecisionTicket, deletes []DecisionDelete
 				continue
 			}
 			if uid != "" && uid == d.UID {
-				return true, false
-			}
-			if ticket.PathMatch[i] && d.matchesPath(uid, path) {
-				byPath = true
+				matched = append(matched, d)
+			} else if ticket.PathMatch[i] && d.matchesPath(uid, path) {
+				paths = append(paths, d)
 			}
 		}
 	}
-	return byPath, byPath
+	if len(matched) > 0 {
+		return matched, false
+	}
+	return paths, len(paths) > 0
 }
 
 func (d DecisionDelete) matchesPath(uid, path string) bool {

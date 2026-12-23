@@ -125,7 +125,7 @@ func readDecisionReceipt(o decisionObject) DecisionReceipt {
 	return DecisionReceipt{
 		Ledger: decisionField(o, "ledger", false, checkedString(atMostChars(64), false)),
 		Run:    decisionField(o, "run", false, checkedString(atMostChars(128), false)),
-		Seq:    decisionField(o, "seq", false, decisionSequence),
+		Seq:    decisionField(o, "seq", false, decisionPointer(decisionSequence)),
 		Hash:   decisionField(o, "hash", false, checkedString(receiptHash.MatchString, false)),
 		Kind:   decisionField(o, "kind", false, checkedString(atMostChars(32), false)),
 		At:     decisionField(o, "at", false, checkedString(validDecisionTime, false)),

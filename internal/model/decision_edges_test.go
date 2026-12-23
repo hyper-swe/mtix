@@ -187,7 +187,8 @@ func TestDecisionVariants_FieldApplicability(t *testing.T) {
 	}
 	d, err := DecodeDecision(decisionMutation(t, "outcome", "receipt.seq", 1e21), "asker", true)
 	require.NoError(t, err)
-	require.EqualValues(t, 1e21, d.Payload.Receipt.Seq)
+	require.NotNil(t, d.Payload.Receipt.Seq)
+	require.EqualValues(t, 1e21, *d.Payload.Receipt.Seq)
 }
 
 func TestDecisionFixtures_RequestAndAnswerAgree(t *testing.T) {
@@ -262,4 +263,14 @@ func TestDecisionAnswer_NormalizerFailureIsInvalidInput(t *testing.T) {
 	}
 	err := ValidateDecisionAnswer(r, DecisionPayload{DecisionAnswer: &DecisionAnswer{Note: "n"}}, second)
 	require.ErrorIs(t, err, ErrInvalidInput)
+}
+
+func TestDecisionReceipt_ExplicitZero_SurvivesRoundTrip(t *testing.T) {
+	for _, tc := range []struct{ name, want string }{{"outcome-zero", `{"seq":0}`}, {"outcome", "{}"}} {
+		d, err := DecodeDecision(decisionFixture(t, tc.name), "asker", true)
+		require.NoError(t, err)
+		raw, err := json.Marshal(d.Payload.Receipt)
+		require.NoError(t, err)
+		require.JSONEq(t, tc.want, string(raw))
+	}
 }

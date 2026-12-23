@@ -33,13 +33,14 @@ func initializeAppLogger(logLevel string) {
 	}))
 }
 
-func initializeProcessAuthor() error {
+// persist is false for a diagnose-only command, which writes nothing.
+func initializeProcessAuthor(persist bool) error {
 	appAuthor, metaAuthor, authErr := resolveProcessAuthor(app.configSvc.AuthorID())
 	if authErr != nil {
 		return authErr
 	}
 	app.authorID = appAuthor
-	if metaAuthor != "" {
+	if persist && metaAuthor != "" {
 		if setErr := app.store.SetDefaultAuthor(context.Background(), metaAuthor); setErr != nil {
 			app.logger.Warn("could not persist author_id to the store; emits use it only via env",
 				"error", setErr)

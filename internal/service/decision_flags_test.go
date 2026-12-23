@@ -71,9 +71,32 @@ func TestDecisionFlagElsewhereAndAfterWithdraw(t *testing.T) {
 	_ = wd
 	f := flagsFor(t, svc, id, "founder")
 	require.True(t, f.AnsweredAsYouElsewhere, "answer under your id with no local write")
-	require.True(t, f.AnswerAfterWithdraw)
+	require.False(t, f.AnswerAfterWithdraw, "an unconfirmed answer is not yours (ADR-008 section 5.5)")
+	st.local = map[string]string{late: "someone-else"}
+	require.False(t, flagsFor(t, svc, id, "founder").AnswerAfterWithdraw, "written here under another id")
 	st.local = map[string]string{late: "founder"}
-	require.False(t, flagsFor(t, svc, id, "founder").AnsweredAsYouElsewhere)
+	f = flagsFor(t, svc, id, "founder")
+	require.False(t, f.AnsweredAsYouElsewhere)
+	require.True(t, f.AnswerAfterWithdraw, "your confirmed answer came after the withdraw")
+
+	seedAnswer(t, st, "founder", id, "approve", "unconfirmed")
+	f = flagsFor(t, svc, id, "founder")
+	require.True(t, f.AnsweredAsYouElsewhere)
+	require.True(t, f.AnswerAfterWithdraw, "an unconfirmed answer beside it changes nothing")
+}
+
+// A confirmed answer from before the withdraw is not late, and an unconfirmed
+// late answer beside it does not make it late.
+func TestDecisionFlagAfterWithdraw_ConfirmedEarlyAnswer(t *testing.T) {
+	svc, st := newTestDecisionService(t)
+	id := seed(t, st, nil)
+	early := seedAnswer(t, st, "founder", id, "approve", "early")
+	withdrawEvent(t, st, id)
+	seedAnswer(t, st, "founder", id, "approve", "late")
+	st.local = map[string]string{early: "founder"}
+	f := flagsFor(t, svc, id, "founder")
+	require.True(t, f.AnsweredAsYouElsewhere)
+	require.False(t, f.AnswerAfterWithdraw)
 }
 
 func TestDecisionFlagNeedsUserAndAwaitingStale(t *testing.T) {
@@ -178,4 +201,42 @@ func TestDecisionListOrderAndCursor(t *testing.T) {
 	open, err := svc.List(ctx, "founder", DecisionFilter{State: "open"})
 	require.NoError(t, err)
 	require.Equal(t, []string{a, c, d}, ids(open))
+}
+
+func TestBulkClosed_BaselineAndConfirmation_RecheckClosure(t *testing.T) {
+	svc, st := newTestDecisionService(t)
+	id := seed(t, st, nil)
+	viewer := st.events[0].To
+	wd := withdrawEvent(t, st, id)
+	base := testNow.Add(-time.Hour)
+	st.baseline = &base
+	st.firstSeen = map[string]time.Time{wd: base}
+	v, err := svc.Show(t.Context(), id, viewer)
+	require.NoError(t, err)
+	require.False(t, v.ClosedBefore(testNow))
+	st.firstSeen[wd] = base.Add(time.Minute)
+	v, err = svc.Show(t.Context(), id, viewer)
+	require.NoError(t, err)
+	require.True(t, v.ClosedBefore(testNow))
+	st.firstSeen[wd] = testNow
+	require.Error(t, svc.AckClosedBefore(t.Context(), v, viewer, testNow))
+	require.True(t, flagsFor(t, svc, id, viewer).ClosedWithoutYourAnswer)
+}
+
+func TestClosingSeen_UsesFirstLocalArrivalAndResolvesAnswerEcho(t *testing.T) {
+	r, a := foldRequest("r"), foldAnswer("a", "yes")
+	echo := a
+	echo.ID = "aa"
+	w := foldEvent("w", "asker", "withdraw")
+	w.Payload.DecisionWithdraw = &model.DecisionWithdraw{ReasonCode: "answered_elsewhere"}
+	earlier := w
+	earlier.ID = "z"
+	base := testNow.Add(-time.Hour)
+	for _, events := range [][]DecisionFoldEvent{{r, w, earlier}, {r, a, echo, foldOutcome("z", "applied", "aa")}} {
+		l := loaded{req: &r, card: card(events...), rec: DecisionRecord{ID: r.ID, Events: events, FirstSeen: map[string]time.Time{"w": testNow, "z": base}, BaselineAt: &base}}
+		at, ok := l.closingSeen()
+		require.True(t, ok)
+		require.Equal(t, base, at)
+		require.False(t, l.closedWithoutYou(r.To))
+	}
 }

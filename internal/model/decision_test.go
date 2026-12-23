@@ -6,6 +6,9 @@ package model
 import (
 	"encoding/json"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"os/exec"
 	"strings"
@@ -24,14 +27,21 @@ func decisionFixture(t *testing.T, name string) []byte {
 
 func TestDecisionModel_NonTestDependencies_ExcludeXText(t *testing.T) {
 	// Without -test, go list checks only the production package and its dependencies.
-	out, err := exec.CommandContext(t.Context(), "go", "list", "-deps", ".").CombinedOutput()
-	require.NoError(t, err, string(out))
+	for _, target := range []string{"linux", "darwin", "windows"} {
+		t.Run(target, func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), "go", "list", "-deps", ".")
+			cmd.Env = append(os.Environ(), "GOOS="+target, "GOARCH=amd64", "CGO_ENABLED=0")
+			out, err := cmd.CombinedOutput()
+			require.NoError(t, err, string(out))
 
-	const module = "golang.org/x/text"
-	for _, dep := range strings.Fields(string(out)) {
-		if dep == module || strings.HasPrefix(dep, module+"/") {
-			t.Errorf("internal/model must not depend on %s", dep)
-		}
+			for _, module := range []string{"golang.org/x/text"} {
+				for _, dep := range strings.Fields(string(out)) {
+					if dep == module || strings.HasPrefix(dep, module+"/") {
+						t.Errorf("internal/model must not depend on %s", dep)
+					}
+				}
+			}
+		})
 	}
 }
 
@@ -60,6 +70,7 @@ func TestDecisionCanonical_TransportVectors(t *testing.T) {
 
 func TestDecisionCanonical_RFC8785(t *testing.T) {
 	for _, tc := range []struct{ in, want string }{
+		{`{"s":"\u001f\u007f"}`, `{"s":"\u001f` + "\x7f" + `"}`},
 		{`{"":0,"😀":1,"s":"\u003c\u000f\n","n":[-0,1e30,0.0000001,333333333.33333329,1e-6]}`, `{"n":[0,1e+30,1e-7,333333333.3333333,0.000001],"s":"<\u000f\n","😀":1,"":0}`},
 		// RFC 8785 section 3.2.2.3: plain digits below 1e21, exponent form from 1e21.
 		{`{"n":[1e21,999999999999999900000,1e20,-1e21]}`, `{"n":[1e+21,999999999999999900000,100000000000000000000,-1e+21]}`},
@@ -96,20 +107,21 @@ func TestDecisionTTYSession_Vectors(t *testing.T) {
 	}
 }
 
-func TestDecisionFrontendAttestation(t *testing.T) {
+func TestDecisionPayloadReadKind_FrontendAttestation_MatchesChannel(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		frontend string
-		valid    bool
+		name              string
+		channel, frontend string
+		valid             bool
 	}{
-		{"matching", "web", true},
-		{"mismatching", "desktop", false},
-		{"absent", "", false},
+		{"matching", "frontend:web", "web", true},
+		{"mismatching", "frontend:web", "desktop", false},
+		{"absent", "frontend:web", "", false}, {"cli absent", "cli", "", true}, {"cli unrelated", "cli", "desktop", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var answer map[string]any
 			require.NoError(t, json.Unmarshal(decisionFixture(t, "answer"), &answer))
-			answer["channel"] = "frontend:web"
+			answer["channel"] = tc.channel
+			delete(answer, "attestation")
 			if tc.frontend != "" {
 				answer["attestation"] = map[string]string{
 					"frontend":   tc.frontend,
@@ -184,7 +196,7 @@ func TestDecisionAuthorPath_ExcessPrecisionNumber_IsRefused(t *testing.T) {
 	}
 }
 
-func TestDecisionAuthorPath_NumberWorkBounds(t *testing.T) {
+func TestCanonicalDecision_NumberTokenBounds_RefuseOver400(t *testing.T) {
 	// These spellings all represent exact values, so rounding, overflow, and
 	// underflow cannot mask a missing work bound.
 	for _, tc := range []struct {
@@ -193,6 +205,8 @@ func TestDecisionAuthorPath_NumberWorkBounds(t *testing.T) {
 	}{
 		{"400-byte token", "1." + strings.Repeat("0", 398), true},
 		{"401-byte token", "1." + strings.Repeat("0", 399), false},
+		{"capital exponent 400", "0E400", true}, {"capital exponent 401", "0E401", false},
+		{"positive exponent 400", "0e+400", true}, {"positive exponent 401", "0e+401", false},
 		{"exponent 400", "0e400", true},
 		{"exponent 401", "0e401", false},
 		{"exponent -400", "0e-400", true},
@@ -230,4 +244,51 @@ func TestDecisionWireValues_UserRename_AcceptsOnlyUserAndAny(t *testing.T) {
 			require.Error(t, err, tc.path+"="+tc.value)
 		}
 	}
+}
+func TestHugeExponent_AlternateForms_EnforcesWorkBound(t *testing.T) {
+	for _, token := range []string{"1E400", "1e+400"} {
+		require.False(t, hugeExponent(token))
+	}
+	for _, token := range []string{"1E401", "1e+401"} {
+		require.True(t, hugeExponent(token))
+	}
+}
+
+func TestDecodeDecision_RequestTarget_OnlyContributesToDigests(t *testing.T) {
+	raw := decisionFixture(t, "request")
+	original, err := DecodeDecision(raw, "asker", false)
+	require.NoError(t, err)
+	var fields map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(raw, &fields))
+	fields["target"] = json.RawMessage(`"not-an-event"`)
+	extended, err := json.Marshal(fields)
+	require.NoError(t, err)
+	got, err := DecodeDecision(extended, "asker", false)
+	require.NoError(t, err)
+	require.Empty(t, got.Payload.Target)
+	require.NotEqual(t, original.PayloadSHA256, got.PayloadSHA256)
+	require.NotEqual(t, original.IdentitySHA256, got.IdentitySHA256)
+	out, err := json.Marshal(got.Payload)
+	require.NoError(t, err)
+	var typed map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(out, &typed))
+	require.NotContains(t, typed, "target")
+}
+
+func TestDecodedDecision_Documentation_IdentifiesWireContract(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "decision.go", nil, parser.ParseComments)
+	require.NoError(t, err)
+	for _, decl := range file.Decls {
+		group, ok := decl.(*ast.GenDecl)
+		if !ok || group.Tok != token.TYPE {
+			continue
+		}
+		for _, spec := range group.Specs {
+			if typ, ok := spec.(*ast.TypeSpec); ok && typ.Name.Name == "DecodedDecision" {
+				require.Contains(t, group.Doc.Text()+typ.Doc.Text(), "ADR-008 section 3.2")
+				return
+			}
+		}
+	}
+	t.Fatal("DecodedDecision declaration not found")
 }

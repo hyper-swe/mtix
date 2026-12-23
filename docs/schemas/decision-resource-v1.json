@@ -13,6 +13,7 @@
     "state": {"enum": ["open", "conflicted", "answered", "applied", "withdrawn", "superseded", "invalid"]},
     "flags": {"type": "array", "items": {"type": "string"}},
     "view_flags": {"type": "array", "items": {"type": "string"}},
+    "view_flag_labels": {"type": "object", "additionalProperties": {"type": "string"}},
     "node_id": {"type": "string"},
     "asker": {
       "allOf": [
@@ -50,6 +51,7 @@
               "pattern": "^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-7[a-fA-F0-9]{3}-[89abAB][a-fA-F0-9]{3}-[a-fA-F0-9]{12}$"
             },
             "option": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+            "answer_form": {"type": "string", "enum": ["option", "free_text", "own"]},
             "input_value": {"anyOf": [{"type": "string"}, {"type": "null"}]},
             "note": {"type": "string"},
             "decider": {
@@ -123,6 +125,21 @@
       }
     },
     "invalid_reason": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+    "closed_by": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "how": {"type": "string"},
+            "status": {"enum": ["known", "unknown"]},
+            "author": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+            "event_ids": {"type": "array", "items": {"type": "string"}}
+          },
+          "required": ["how", "status", "author", "event_ids"]
+        },
+        {"type": "null"}
+      ]
+    },
     "now": {"type": "string", "format": "date-time"},
     "timeline": {
       "type": "array",

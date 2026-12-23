@@ -66,6 +66,9 @@ type appContext struct {
 	// payloadWarnings collects mutation-time wire-cap warnings when a hub is
 	// configured; nil otherwise (MTIX-95.12, sync_payload_warning.go).
 	payloadWarnings *sqlite.PayloadWarnings
+	// decisionEnv replaces the real terminal, environment and evidence sources
+	// of mtix decisions; nil means the real process (MTIX-219.9). Tests inject it.
+	decisionEnv *decisionEnv
 	// detachedSpawn starts the push child of an addressed send (MTIX-112.20.2);
 	// nil means spawnDetached. Tests inject it so no process is started.
 	detachedSpawn func(exe, projectDir string, argv []string) error
@@ -203,7 +206,7 @@ func skipsStoreInit(cmd *cobra.Command) bool {
 	case "version", "help", "recover":
 		return true
 	}
-	return isAttachCommand(cmd) || isDispatcherCommand(cmd)
+	return isAttachCommand(cmd) || isDispatcherCommand(cmd) || autoImportCommandPath(cmd) == "decisions open"
 }
 
 // initApp initializes the application context: logger, store, services.
@@ -254,7 +257,11 @@ func initApp(cmd *cobra.Command, logLevel string) error {
 	}
 
 	// Open SQLite store.
-	app.store, err = openProjectStore(dbDir, mtixDir, app.logger)
+	if onlyDiagnoses(cmd) {
+		app.store, err = sqlite.NewForDiagnosis(dbDir, app.logger, decisionTransports(mtixDir))
+	} else {
+		app.store, err = openProjectStore(dbDir, mtixDir, app.logger)
+	}
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
@@ -271,7 +278,7 @@ func initApp(cmd *cobra.Command, logLevel string) error {
 		return app.historyGuard.Evaluate(context.Background())
 	})
 
-	if authErr := initializeProcessAuthor(); authErr != nil {
+	if authErr := initializeProcessAuthor(!onlyDiagnoses(cmd)); authErr != nil {
 		return authErr
 	}
 
@@ -374,7 +381,7 @@ func findMtixDir() (string, error) {
 // as mtix sync init, still auto-imports.
 func shouldSkipAutoImport(commandPath string) bool {
 	switch commandPath {
-	case "sync quarantine acknowledge":
+	case "sync quarantine acknowledge", "decisions open":
 		// The local receipt must not import unrelated board changes.
 		return true
 	case "init", "export", "import", "help", "version", "migrate", "sync", "sync status", "sync doctor", "doctor":

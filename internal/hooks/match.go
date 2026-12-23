@@ -6,7 +6,8 @@ package hooks
 import "strings"
 
 // Matches reports whether event e satisfies hook h's filters. All present
-// fields compose with AND; an empty field is a wildcard, so a hook with only
+// fields compose with AND; decision events require explicit subscription.
+// Other empty fields are wildcards, so a hook with only
 // `events:` matches broadly (FR-19.2). The via-hook re-trigger guard and the
 // per-node rate limit are applied by the dispatcher (loop prevention, 47.7),
 // not here — Matches is a pure predicate over the declared config filters.
@@ -25,6 +26,12 @@ func (h Hook) Matches(e Event) bool {
 
 // matches applies the declared config filters (AND-composed) to e.
 func (m Match) matches(e Event) bool {
+	// A preview has a name but no decision IDs. Match by name in both
+	// preview and dispatch so derived notices remain opt-in.
+	decision := contains(DecisionEvents(), e.Name)
+	if decision && len(m.Events) == 0 {
+		return false
+	}
 	if len(m.Events) > 0 && !contains(m.Events, e.Name) {
 		return false
 	}
@@ -32,7 +39,7 @@ func (m Match) matches(e Event) bool {
 	// with no addressee (status.changed, node.created) it is NOT a filter — it
 	// is the inbox delivery target — so a "wake opus on a status change" hook
 	// still matches. Use `under`/`status-to` to scope those events.
-	if m.ToAgent != "" && e.Name == EventCommentAddressed && m.ToAgent != e.ToAgent {
+	if m.ToAgent != "" && (e.Name == EventCommentAddressed || decision) && m.ToAgent != e.ToAgent {
 		return false
 	}
 	if m.FromAgentNot != "" && m.FromAgentNot == e.Author {

@@ -36,6 +36,10 @@ machines is not a supported topology.
 
 ---
 
+## Decisions
+
+If a choice blocks your work, ask your operator on the ticket with `mtix decisions raise PROJ-7 --to operator --answerable-by user --question "Keep the old format?" --option keep="Keep|Read both formats" --option drop="Drop|Read the new format only"`. Run `mtix inbox --agent <asker-id> --wait` with the identity you used to raise the card. Match the reply to the full request event id, not just the ticket. Never confirm on the operator’s behalf. If the question becomes moot, use `mtix decisions withdraw <id> --reason-code no_longer_needed`. Never include secrets, passwords, tokens, keys or private personal data in the background: every replica receives it.
+
 ## Failure modes
 
 | What can go wrong | How mtix behaves | What you do |

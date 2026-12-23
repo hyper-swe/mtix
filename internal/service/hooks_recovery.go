@@ -26,15 +26,7 @@ func (d *HooksDispatcher) refireStaleClaims(ctx context.Context, cfg hooks.Confi
 
 func (d *HooksDispatcher) refireStaleClaim(ctx context.Context, cfg hooks.Config, claim sqlite.HookClaim, execTrusted map[string]hooks.Decision, execMode string) {
 	expected := sqlite.JournalEvent{Seq: claim.Seq, EventID: claim.EventID}
-	won, matched, err := d.store.ClaimHookDispatchEvent(ctx, claim.Hook, expected, hookClaimLease)
-	if err != nil {
-		d.logger.Error("hook dispatch: reclaim", "hook", claim.Hook, "seq", claim.Seq, "error", err)
-		return
-	}
-	if !matched {
-		d.identityFenceMisses.Add(1)
-	}
-	if !won {
+	if !d.reclaimHookEvent(ctx, claim, expected) {
 		return
 	}
 	h, found := hookByName(cfg, claim.Hook)
@@ -43,7 +35,19 @@ func (d *HooksDispatcher) refireStaleClaim(ctx context.Context, cfg hooks.Config
 		d.identityFenceMisses.Add(1)
 		return
 	}
-	evt := NormalizeEvent(event)
+	var evt hooks.Event
+	var matches []hooks.Event
+	if err == nil && ok && found {
+		choices, readErr := d.triggers(ctx, hooks.Config{Hooks: []hooks.Hook{h}}, event)
+		if readErr != nil {
+			d.logger.Error("hook recovery: classify", "error", readErr)
+			return
+		}
+		matches = selectTriggers(h, choices)
+		if len(matches) > 0 {
+			evt = matches[0]
+		}
+	}
 	if err != nil || !ok || !found || evt.Name == "" {
 		d.logger.Warn("hook dispatch: abandoning stale claim — hook or event no longer resolvable", "hook", claim.Hook, "seq", claim.Seq, "error", err)
 		d.recordOutcome(ctx, claim.Hook, expected, sqlite.OutcomeError)
@@ -51,5 +55,17 @@ func (d *HooksDispatcher) refireStaleClaim(ctx context.Context, cfg hooks.Config
 		return
 	}
 	d.logger.Info("hook dispatch: re-firing stale claim (crashed trigger)", "hook", claim.Hook, "seq", claim.Seq)
-	d.finishClaim(ctx, h, evt, event, execTrusted, execMode)
+	d.finishClaim(ctx, h, evt, event, execTrusted, execMode, matches[1:]...)
+}
+
+func (d *HooksDispatcher) reclaimHookEvent(ctx context.Context, claim sqlite.HookClaim, expected sqlite.JournalEvent) bool {
+	won, matched, err := d.store.ClaimHookDispatchEvent(ctx, claim.Hook, expected, hookClaimLease)
+	if err != nil {
+		d.logger.Error("hook dispatch: reclaim", "hook", claim.Hook, "seq", claim.Seq, "error", err)
+		return false
+	}
+	if !matched {
+		d.identityFenceMisses.Add(1)
+	}
+	return won
 }

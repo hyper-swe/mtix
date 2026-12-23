@@ -124,14 +124,14 @@ func TestWakeSenderIngress_CLIRejectsInvalidIdentityAndEmptyDefaultsToCli(t *tes
 			state := senderIngressState(t, "")
 			node := seedOneNode(t)
 			t.Setenv(sqlite.AuthorIDEnv, author)
-			err := initializeProcessAuthor()
+			err := initializeProcessAuthor(true)
 			if author != "" {
 				require.ErrorContains(t, err, "is invalid")
 				entries, listErr := app.store.InboxList(t.Context(), "worker")
 				require.NoError(t, listErr)
 				require.Empty(t, entries)
 				t.Setenv(sqlite.AuthorIDEnv, "")
-				require.NoError(t, initializeProcessAuthor())
+				require.NoError(t, initializeProcessAuthor(true))
 			} else {
 				require.NoError(t, err)
 			}

@@ -15,6 +15,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/hyper-swe/mtix/internal/format"
 	"github.com/hyper-swe/mtix/internal/service"
 	"github.com/hyper-swe/mtix/internal/sync/redact"
 )
@@ -110,6 +111,10 @@ func writeDoctorRows(out io.Writer, rows []service.DoctorResult, jsonOutput bool
 		return nil
 	}
 	for _, row := range rows {
+		if strings.HasPrefix(row.ID, "decisions.") {
+			row.Detail = format.SafeLine(row.Detail)
+			row.Fix = format.SafeLine(row.Fix)
+		}
 		if _, err := fmt.Fprintf(out, "[%s] %s %s\n", strings.ToUpper(string(row.Status)), row.ID, row.Detail); err != nil {
 			return fmt.Errorf("write doctor result: %w", err)
 		}
@@ -127,16 +132,31 @@ func writeDoctorRows(out io.Writer, rows []service.DoctorResult, jsonOutput bool
 	return nil
 }
 
-func newConfiguredDoctorService() (*service.DoctorService, error) {
-	svc := service.NewDoctorService(configuredDoctorOptions())
+// registerBoardDataChecks adds the rows read from the board's own data:
+// history size and export guard, export schema and decisions.
+func registerBoardDataChecks(svc *service.DoctorService) error {
 	if err := registerHistorySizeCheck(svc); err != nil { // MTIX-95.31.19.4
-		return nil, fmt.Errorf("register history size check: %w", err)
+		return fmt.Errorf("register history size check: %w", err)
 	}
 	if err := registerHistoryExportGuardCheck(svc); err != nil { // MTIX-95.31.19.6
-		return nil, fmt.Errorf("register history export guard check: %w", err)
+		return fmt.Errorf("register history export guard check: %w", err)
 	}
 	if err := registerExportSchemaCheck(svc); err != nil { // MTIX-168
-		return nil, fmt.Errorf("register export schema check: %w", err)
+		return fmt.Errorf("register export schema check: %w", err)
+	}
+	if err := registerDecisionDoctorChecks(svc); err != nil { // MTIX-219.16
+		return fmt.Errorf("register decision checks: %w", err)
+	}
+	if err := registerDecisionsLegacyCheck(svc); err != nil {
+		return fmt.Errorf("register decisions legacy check: %w", err)
+	}
+	return nil
+}
+
+func newConfiguredDoctorService() (*service.DoctorService, error) {
+	svc := service.NewDoctorService(configuredDoctorOptions())
+	if err := registerBoardDataChecks(svc); err != nil {
+		return nil, err
 	}
 	if err := registerServeExposureCheck(svc); err != nil { // MTIX-220
 		return nil, fmt.Errorf("register serve exposure check: %w", err)

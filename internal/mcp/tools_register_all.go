@@ -16,10 +16,13 @@ type ToolSet struct {
 	Prompt     *service.PromptService
 	Dependency *service.DependencyService
 	Inbox      *service.InboxService
-	Session    *service.SessionService
-	Agent      *service.AgentService
-	Config     *service.ConfigService
-	Sync       SyncWorkflowService
+	// Decision backs the mtix_decision_* tools;
+	// nil registers the tool names without a service.
+	Decision *service.DecisionService
+	Session  *service.SessionService
+	Agent    *service.AgentService
+	Config   *service.ConfigService
+	Sync     SyncWorkflowService
 	// MtixDir is the project directory the sync workflow tool reads.
 	MtixDir string
 	// Primary is the default project prefix for omitted-project queries
@@ -47,6 +50,7 @@ func RegisterAllTools(reg *ToolRegistry, s ToolSet) {
 	RegisterContextTools(reg, s.Context, s.Prompt, WithAddressedSendHook(s.OnAddressedSend), WithReplyWindowHook(s.OnReplyWindow))
 	RegisterDepTools(reg, s.Dependency)
 	RegisterInboxTools(reg, s.Inbox)
+	RegisterDecisionTools(reg, s.Decision, WithAuthor(s.Author))
 	RegisterSessionTools(reg, s.Session, s.Agent)
 	RegisterAnalyticsTools(reg, s.Node, s.Agent, s.Config)
 	RegisterDocsTools(reg)

@@ -116,7 +116,7 @@
     "Answer": {
       "type": "object",
       "properties": {
-        "option": {"type": "string", "pattern": "^[a-z0-9_-]{1,32}$"},
+        "option": {"type": "string", "pattern": "^[a-z0-9_-]{1,32}$", "$comment": "Absent for a free-text answer or an own answer."},
         "input_value": {"type": "string", "$comment": "Validated against the selected request option."},
         "note": {"type": "string", "maxLength": 16384, "x-maxUtf8Bytes": 16384},
         "decider": {"$ref": "#/$defs/Actor"},
@@ -191,7 +191,7 @@
       "properties": {
         "ledger": {"type": "string", "maxLength": 64},
         "run": {"type": "string", "maxLength": 128},
-        "seq": {"type": "integer", "minimum": 0},
+        "seq": {"type": "integer", "minimum": 0, "description": "An explicit zero is distinct from an omitted sequence."},
         "hash": {"type": "string", "pattern": "^[0-9a-fA-F]{0,128}$"},
         "kind": {"type": "string", "maxLength": 32},
         "at": {"type": "string", "format": "date-time"}

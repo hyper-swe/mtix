@@ -6,12 +6,20 @@ package sqlite
 import (
 	"database/sql"
 	"encoding/json"
+	"log/slog"
 	"strings"
 	"testing"
 
 	"github.com/hyper-swe/mtix/internal/model"
 	"github.com/stretchr/testify/require"
 )
+
+// rewindProofSQL renders every proof row.
+const rewindProofSQL = `SELECT COALESCE(group_concat(event_id||'|'||decision_sha256||'|'||request_sha256, ';'), '') FROM decision_local_proofs`
+
+// rewindWritesSQL renders every local row with its exact values.
+const rewindWritesSQL = `SELECT COALESCE(group_concat(r, ';'), '') FROM
+	(SELECT event_id||'|'||written_as||'|'||written_at AS r FROM decision_local_writes ORDER BY event_id)`
 
 const (
 	rewindRequest = "00000000-04d2-7000-8000-000000000001"
@@ -49,6 +57,20 @@ func TestDecisionRewindDiscard(t *testing.T) {
 			// An already absent event's stamp belongs to an earlier import drop.
 			rewindExec(t, db, "INSERT INTO decision_local_writes SELECT ?,written_as,written_at FROM decision_local_writes", "absent")
 			rewindExec(t, db, "INSERT INTO decision_acks VALUES(?,?,?,?)", rewindRequest, "reader", "closed", "before")
+			rewindExec(t, db, "INSERT INTO decision_local_proofs VALUES(?,?,?)", rewindRequest, "d1", "r1")
+			proof := func() string { return rewindScalar[string](t, db, rewindProofSQL) }
+			want := rewindRequest + "|d1|r1"
+			require.Equal(t, want, proof())
+			writes := rewindScalar[string](t, db, rewindWritesSQL)
+			defer func() {
+				// Test 13: the reopened store holds the exact old values.
+				require.NoError(t, s.Close())
+				reopened, err := New(s.dbPath, slog.Default())
+				require.NoError(t, err)
+				defer func() { require.NoError(t, reopened.Close()) }()
+				require.Equal(t, want, rewindScalar[string](t, reopened.WriteDB(), rewindProofSQL))
+				require.Equal(t, writes, rewindScalar[string](t, reopened.WriteDB(), rewindWritesSQL))
+			}()
 			if mode == "rollback" {
 				rewindExec(t, db, "CREATE TRIGGER refuse_clear BEFORE DELETE ON decision_index BEGIN SELECT RAISE(ABORT,'clear refused'); END")
 				require.ErrorContains(t, DiscardLocal(t.Context(), s, dir), "clear refused")
@@ -60,7 +82,7 @@ func TestDecisionRewindDiscard(t *testing.T) {
 				require.NoError(t, DiscardLocal(t.Context(), s, dir))
 			}
 			require.Zero(t, rewindScalar[int](t, db, "SELECT (SELECT count(*) FROM decision_index)+(SELECT count(*) FROM decision_events)+(SELECT count(*) FROM decision_ticket_refs)+watermark_rowid FROM decision_index_meta"))
-			require.Equal(t, "absent", rewindScalar[string](t, db, "SELECT event_id FROM decision_local_writes"))
+			require.Equal(t, 2, rewindScalar[int](t, db, "SELECT count(*) FROM decision_local_writes"), "a discard keeps the local records")
 			require.Equal(t, 1, rewindScalar[int](t, db, "SELECT count(*) FROM decision_first_seen JOIN decision_acks ON decision_id=event_id CROSS JOIN decision_local_meta WHERE baseline_at IS NOT NULL"))
 		})
 	}
@@ -79,6 +101,19 @@ func TestDecisionRewindImportDrop(t *testing.T) {
 				return emitEvent(t.Context(), tx, emitParams{EventID: rewindReply, NodeID: "MTIX-2", Author: "human", OpType: model.OpComment, Payload: json.RawMessage(rewindAnswer)})
 			}))
 			emitRewind(t, s, rewindTail, "MTIX-1", model.OpComment, "{}")
+			// Test 14: a replace import, a repair, a reindex and a reopen leave
+			// the proofs and the local rows as they are.
+			rewindExec(t, db, "INSERT INTO decision_local_proofs VALUES(?,?,?)", rewindReply, "d2", "r2")
+			writes := rewindScalar[string](t, db, rewindWritesSQL)
+			defer func() {
+				require.NoError(t, s.ReindexDecisions(t.Context()))
+				require.NoError(t, s.Close())
+				reopened, err := New(s.dbPath, slog.Default())
+				require.NoError(t, err)
+				defer func() { require.NoError(t, reopened.Close()) }()
+				require.Equal(t, rewindReply+"|d2|r2", rewindScalar[string](t, reopened.WriteDB(), rewindProofSQL))
+				require.Equal(t, writes, rewindScalar[string](t, reopened.WriteDB(), rewindWritesSQL))
+			}()
 			if mode == "older writer" {
 				// Execute the actual old import predicate with no projection maintenance.
 				rewindExec(t, db, deleteEventsOfDropped, "MTIX-2", "[]")

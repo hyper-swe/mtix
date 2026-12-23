@@ -5,6 +5,7 @@ package sqlite
 
 import (
 	"database/sql"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -35,6 +36,43 @@ func TestRenameTo_UnsetBaseline_MissingIdentityRowCommits(t *testing.T) {
 	var nodes int
 	require.NoError(t, db.QueryRow("SELECT count(*) FROM nodes WHERE id LIKE 'NEW-%'").Scan(&nodes))
 	require.NotZero(t, nodes)
+}
+
+// Observe the real identity row before recordRename rebuilds the index.
+// Checking only the final row cannot distinguish a skipped invalidation.
+func TestExecuteRenameTx_InvalidatesIdentityBeforeRebuild(t *testing.T) {
+	ctx := t.Context()
+	s, db, dir := reconcileTestStore(t)
+	SeedDecisionDeleteTestMachineHash(t, db)
+	seedTree(t, s)
+	mapping, err := buildRenameMapping(ctx, s, "NEW")
+	require.NoError(t, err)
+	require.NotEmpty(t, mapping)
+
+	const identity = "SELECT count(*) FROM decision_index_meta WHERE id=1"
+	rollback := errors.New("stop before rebuild")
+	var before, after, restored, renamed int
+	err = s.WithTx(ctx, func(tx *sql.Tx) error {
+		if err := tx.QueryRowContext(ctx, identity).Scan(&before); err != nil {
+			return err
+		}
+		var renameErr error
+		renamed, renameErr = executeRenameTx(ctx, s, tx, dir, mapping, "NEW")
+		if renameErr != nil {
+			return renameErr
+		}
+		if err := tx.QueryRowContext(ctx, identity).Scan(&after); err != nil {
+			return err
+		}
+		return rollback
+	})
+	require.ErrorIs(t, err, rollback)
+	require.Equal(t, len(mapping), renamed)
+	require.Equal(t, 1, before)
+	require.Zero(t, after)
+	require.NoError(t, db.QueryRowContext(ctx, identity).Scan(&restored))
+	require.Equal(t, 1, restored)
+	require.Contains(t, readNodeIDs(t, db), "MTIX-1")
 }
 
 // A missing metadata row requests a full rebuild under ADR-008 section 3.3.

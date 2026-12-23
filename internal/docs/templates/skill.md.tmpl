@@ -99,6 +99,20 @@ until an event or caller cancellation. Omission uses default 60 seconds;
 positive values are capped at 60 seconds, and negative values are refused.
 Cancellation is an error, and an empty positive timeout returns `[]`.
 
+In `hooks.yaml`, list the decision events you want in `match.events`. Treat each notice as a hint. Make the hook safe to run twice and read the card with `mtix decisions show <id> --json` before acting.
+
+`decision.raised` marks a new request. Each machine sends `decision.answered` for the first valid answer and again for a fresh answer after it sees a refusal reopen the card. A repeated copy does not count. Machines can receive changes in different orders, so the answer they report and the number of notices can differ.
+
+`decision.outcome` marks each distinct outcome when its request and answer are known. If an answer and outcome become known together, the answer notice comes first. Both report the local card state, which can already be `open` or `applied`. Check for `answered` if you need an answer awaiting action.
+
+`decision.conflicted`, `decision.withdrawn` and `decision.superseded` mark changes into those states on this machine. A conflict resolved before it appears here sends no conflict notice.
+
+To replace your open, answered or conflicted card, reuse its decision key with changed content and a new `request_key`. Identical content keeps the current card. Use the original `request_key` only for retries. Omit `supersedes` when raising a decision, even if the list is empty. The service chooses the IDs.
+
+Check decision health with `mtix doctor --json`. See **Decision health checks** in USERMANUAL.md. Leave answers on the `user` channel, and acknowledgements, to the person addressed.
+
+Over MCP, use `mtix_decision_list` and `mtix_decision_show` to read cards. Use `mtix_decision_raise` to ask, `mtix_decision_outcome` to report the result and `mtix_decision_withdraw` to retract. Only an eligible agent on an `answerable_by: any` card may use `mtix_decision_answer`. Writes use the configured author and require a `request_key`; reuse it only to retry the same operation.
+
 ## Project prefixes
 
 Project prefixes for local create (CLI, REST, gRPC and MCP) and `mtix init` must match `^[A-Z][A-Z0-9-]{0,19}$`: 1–20 uppercase letters, digits or hyphens, starting with a letter. An underscore or other invalid character returns `INVALID_INPUT` (gRPC: `InvalidArgument`) before a node or sequence is written.

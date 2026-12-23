@@ -37,10 +37,17 @@ type DecisionCommentBuilt struct {
 // ticket for a raise; Target names the request for every other kind. Build
 // runs inside the transaction and must not call the store.
 type DecisionCommentWrite struct {
+	CheckRequest                 func(author, node, body string) error
 	TicketID, Target, Author, To string
 	Hop                          int64
 	AckAgent, AckEvent           string
 	Build                        func(DecisionCommentBuild) (DecisionCommentBuilt, error)
+	// Fence, when set, refuses the write with ErrDecisionFenceMoved if the
+	// caller's lookups are stale (MTIX-219.46).
+	Fence *DecisionFence
+	// RequestSHA256 is the canonical digest of the request the caller loaded
+	// and validated. An answer is refused without it (MTIX-219.54).
+	RequestSHA256 string
 }
 
 // DecisionCommentResult names the stored (or already existing) event.
@@ -67,6 +74,9 @@ func (s *Store) WriteDecisionComment(ctx context.Context, w DecisionCommentWrite
 	node := w.TicketID
 	if node == "" {
 		err := s.readDB.QueryRowContext(ctx, `SELECT node_id FROM sync_events WHERE event_id = ?`, w.Target).Scan(&node)
+		if errors.Is(err, sql.ErrNoRows) && w.RequestSHA256 != "" {
+			return DecisionCommentResult{}, ErrDecisionRequestChanged
+		}
 		if errors.Is(err, sql.ErrNoRows) {
 			return DecisionCommentResult{}, fmt.Errorf("decision %q: %w", w.Target, model.ErrNotFound)
 		}
@@ -83,8 +93,40 @@ func (s *Store) WriteDecisionComment(ctx context.Context, w DecisionCommentWrite
 	return res, err
 }
 
+// checkConfirmedRequest compares the selected request in the write snapshot.
+func checkConfirmedRequest(ctx context.Context, tx *sql.Tx, node string, w DecisionCommentWrite) error {
+	if w.CheckRequest == nil {
+		return nil
+	}
+	var author, path, body string
+	err := tx.QueryRowContext(ctx, "SELECT author_id, node_id, payload FROM sync_events WHERE event_id=?", w.Target).Scan(&author, &path, &body)
+	if err != nil {
+		return fmt.Errorf("look again: read confirmed request: %w", err)
+	}
+	if path != node {
+		return errors.New("decision ticket changed; look again before answering")
+	}
+	return w.CheckRequest(author, path, body)
+}
+
+// checkAnsweredRequest checks the validated request first: a changed decision
+// object is a conflict, also for a confirmed answer. The confirmation then
+// catches a change outside that object (comment text, asker or ticket).
+func checkAnsweredRequest(ctx context.Context, tx *sql.Tx, node string, w DecisionCommentWrite) error {
+	if err := checkProvenRequest(ctx, tx, w); err != nil {
+		return err
+	}
+	return checkConfirmedRequest(ctx, tx, node, w)
+}
+
 func (s *Store) writeDecisionTx(ctx context.Context, tx *sql.Tx, node string, w DecisionCommentWrite) (DecisionCommentResult, error) {
+	if err := checkAnsweredRequest(ctx, tx, node, w); err != nil {
+		return DecisionCommentResult{}, err
+	}
 	var b DecisionCommentBuild
+	if err := checkDecisionFence(ctx, tx, w.Fence); err != nil {
+		return DecisionCommentResult{}, err
+	}
 	var err error
 	if w.TicketID != "" {
 		if b.Ticket, err = DeriveDecisionTicket(ctx, tx, w.TicketID); err != nil {
@@ -104,6 +146,10 @@ func (s *Store) writeDecisionTx(ctx context.Context, tx *sql.Tx, node string, w 
 	if built.Existing != "" {
 		return DecisionCommentResult{EventID: built.Existing, Existing: true}, nil
 	}
+	written, err := writtenDecision(built.Payload, w)
+	if err != nil {
+		return DecisionCommentResult{}, err
+	}
 	now := s.clock().UTC()
 	if err := appendDecisionAnnotation(ctx, tx, node, model.Annotation{ID: b.EventID, Author: w.Author, Text: built.Body, CreatedAt: now, Addressee: w.To, Hop: w.Hop}); err != nil {
 		return DecisionCommentResult{}, err
@@ -113,6 +159,9 @@ func (s *Store) writeDecisionTx(ctx context.Context, tx *sql.Tx, node string, w 
 		AuthorID:   w.Author, Body: built.Body, To: w.To, Hop: addressedStoredHop(w.To, w.Hop), Decision: built.Payload,
 	}
 	if err := s.emitPayload(ctx, tx, emitParams{NodeID: node, ProjectCode: projectPrefixFromNodeID(node), OpType: model.OpComment, Author: w.Author, EventID: b.EventID}, payload); err != nil {
+		return DecisionCommentResult{}, err
+	}
+	if err := storeDecisionProof(ctx, tx, b.EventID, written, w.RequestSHA256); err != nil {
 		return DecisionCommentResult{}, err
 	}
 	if err := s.ackDecisionRequest(ctx, tx, w); err != nil {
@@ -167,8 +216,11 @@ func (s *Store) ackDecisionRequest(ctx context.Context, tx *sql.Tx, w DecisionCo
 }
 
 // RecordDecisionAck stores one local acknowledgement (latest time wins).
-func (s *Store) RecordDecisionAck(ctx context.Context, id, by, kind string, at time.Time) error {
+func (s *Store) RecordDecisionAck(ctx context.Context, id, by, kind string, at time.Time, fence *DecisionFence) error {
 	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		if err := checkDecisionFence(ctx, tx, fence); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO decision_acks(decision_id, by_author, kind, acked_at) VALUES(?,?,?,?)
 			ON CONFLICT(decision_id, by_author, kind) DO UPDATE SET acked_at = excluded.acked_at`, id, by, kind, decisionTime(at)); err != nil {
 			return fmt.Errorf("record decision ack: %w", err)

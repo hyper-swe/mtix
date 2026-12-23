@@ -64,7 +64,7 @@ func canonicalDecision(raw []byte, author bool) ([]byte, bool, error) {
 	var out bytes.Buffer
 	writeDecisionJSON(&out, value)
 	if out.Len() > decisionMaxCanonicalBytes {
-		return nil, false, decisionInvalid("canonical size")
+		return nil, false, decisionInvalid(fmt.Sprintf("is larger than %d bytes in all (question, context, options and links together)", decisionMaxCanonicalBytes))
 	}
 	return out.Bytes(), p.duplicates, nil
 }

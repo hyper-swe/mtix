@@ -17,7 +17,7 @@ import (
 
 const decisionComment = `{"to":"human","body":"Proceed?","decision":{"v":1,"kind":"request","request_key":"echo","question":"Proceed?","ticket":{"uid":"u","ancestors":["p"],"paths":["MTIX-1.1","MTIX-1"],"path_match":[true,true],"truncated":false}}}`
 
-func TestDecisionProjection_EmptyOpenAndLocalScan(t *testing.T) {
+func TestDecisionProjection_EmptyOpen_DefersLocalScan(t *testing.T) {
 	s, db := emitTestStore(t)
 	seedRecoveryMachineHash(t, s)
 	for _, name := range []string{"decision_events", "decision_index", "decision_local_writes", "decision_index_meta", "decision_local_meta", "decision_first_seen", "decision_acks", "decision_ticket_refs"} {
@@ -48,7 +48,7 @@ func TestDecisionProjection_EmptyOpenAndLocalScan(t *testing.T) {
 	require.Equal(t, []int{2, 1, 2, 4}, []int{events, hashes, writes, refs})
 }
 
-func TestDecisionProjection_ApplyAndRollback(t *testing.T) {
+func TestDecisionProjection_Apply_RollsBackWithJournal(t *testing.T) {
 	s, db := applyTestStore(t)
 	create := makeApplyEvent(t, model.OpCreateNode, "MTIX-1", "peer", 1, &model.CreateNodePayload{Title: "x"})
 	require.NoError(t, applyOnce(t, s, create))
@@ -78,7 +78,7 @@ func TestDecisionProjection_ApplyAndRollback(t *testing.T) {
 	require.False(t, baseline.Valid)
 }
 
-func TestDecisionProjection_JournalIdentity(t *testing.T) {
+func TestDecisionProjection_JournalIdentity_DetectsReplacement(t *testing.T) {
 	for _, damage := range []string{"watermark", "below watermark", "version", "gap"} {
 		t.Run(damage, func(t *testing.T) {
 			s, db := emitTestStore(t)
@@ -125,7 +125,7 @@ func TestDecisionProjection_JournalIdentity(t *testing.T) {
 	}
 }
 
-func TestDecisionProjection_RaisedAt(t *testing.T) {
+func TestDecisionProjection_RaisedAt_UsesEventTime(t *testing.T) {
 	s, db := emitTestStore(t)
 	seedRecoveryMachineHash(t, s)
 	// Seed the journal using retained ids as an older writer would.
@@ -161,7 +161,7 @@ func TestDecisionProjection_RaisedAt(t *testing.T) {
 	check()
 }
 
-func TestDecisionProjection_EnvelopeIdentity(t *testing.T) {
+func TestDecisionProjection_EnvelopeIdentity_UsesAuthor(t *testing.T) {
 	for _, remote := range []bool{true, false} {
 		s, db := applyTestStore(t)
 		seedRecoveryMachineHash(t, s)
@@ -197,7 +197,7 @@ func TestDecisionProjection_EnvelopeIdentity(t *testing.T) {
 	}
 }
 
-func TestDecisionProjection_MalformedAndUnsupportedRequestsRetained(t *testing.T) {
+func TestDecisionProjection_MalformedAndUnsupportedRequests_Retained(t *testing.T) {
 	s, db := applyTestStore(t)
 	require.NoError(t, applyOnce(t, s, makeApplyEvent(t, model.OpCreateNode, "MTIX-1", "peer", 1, &model.CreateNodePayload{Title: "x"})))
 	for _, tc := range []struct{ change, reason string }{
@@ -216,7 +216,7 @@ func TestDecisionProjection_MalformedAndUnsupportedRequestsRetained(t *testing.T
 	}
 }
 
-func TestDecisionProjection_SameKeyDifferentPayloadsSurvive(t *testing.T) {
+func TestDecisionProjection_SameKeyDifferentPayloads_Survive(t *testing.T) {
 	s, db := emitTestStore(t)
 	seedRecoveryMachineHash(t, s)
 	for _, comment := range []string{decisionComment, strings.Replace(decisionComment, `"kind":"request"`, `"extension":true,"kind":"request"`, 1)} {
@@ -230,7 +230,7 @@ func TestDecisionProjection_SameKeyDifferentPayloadsSurvive(t *testing.T) {
 	require.Equal(t, []int{2, 2}, []int{count, digests})
 }
 
-func TestDecisionProjection_ExtendedUUIDv7Time(t *testing.T) {
+func TestDecisionProjection_ExtendedUUIDv7Time_HandlesTimeRange(t *testing.T) {
 	// Even the last representable UUIDv7 millisecond belongs to the asker.
 	require.Equal(t, "10889-08-02T05:31:50.655Z", decisionRaisedAt("ffffffff-ffff-7000-8000-000000000000"))
 }

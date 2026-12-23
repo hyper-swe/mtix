@@ -16,7 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestDecisionProjection_OrphanJoinAndRebuildSnapshot(t *testing.T) {
+func TestDecisionProjection_OrphanJoin_PreservesSnapshotDuringRebuild(t *testing.T) {
 	s, db := emitTestStore(t)
 	seedRecoveryMachineHash(t, s)
 	const request = "00000000-04d2-7000-8000-000000000000"
@@ -66,7 +66,7 @@ func TestDecisionProjection_OrphanJoinAndRebuildSnapshot(t *testing.T) {
 	require.Equal(t, []int{1, 2, 2}, []int{acks, writes, seen})
 }
 
-func TestDecisionBaseline_UnsetSuppressesClosures(t *testing.T) {
+func TestDecisionBaseline_Unset_SuppressesClosures(t *testing.T) {
 	s, db := applyTestStore(t)
 	create := makeApplyEvent(t, model.OpCreateNode, "MTIX-1", "peer", 1, &model.CreateNodePayload{Title: "node"})
 	require.NoError(t, applyOnce(t, s, create))
@@ -100,7 +100,7 @@ func TestDecisionBaseline_UnsetSuppressesClosures(t *testing.T) {
 	}
 }
 
-func TestDecisionProjection_OpenRepairsAndIndexesLegacyGap(t *testing.T) {
+func TestDecisionProjection_LegacyGap_FirstWriteRepairsIndex(t *testing.T) {
 	for _, mode := range []string{"write", "reindex"} {
 		t.Run(mode, func(t *testing.T) {
 			s, db := emitTestStore(t)
@@ -109,12 +109,12 @@ func TestDecisionProjection_OpenRepairsAndIndexesLegacyGap(t *testing.T) {
 				return emitEvent(t.Context(), tx, emitParams{NodeID: "MTIX-1", Author: "asker", OpType: model.OpComment, Payload: json.RawMessage(decisionComment)})
 			}))
 			original := readOneEvent(t, db).EventID
-			// A legacy writer replaces the sole journal row under the same rowid.
-			_, err := db.Exec("UPDATE sync_events SET event_id=?", "legacy-request")
-			require.NoError(t, err)
 			reopened, err := New(s.dbPath, s.logger)
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, reopened.Close()) })
+			// A legacy writer replaces the sole journal row under the same rowid.
+			_, err = db.Exec("UPDATE sync_events SET event_id=?", "legacy-request")
+			require.NoError(t, err)
 			var id string
 			// Other connections keep the previous snapshot until repair commits.
 			require.NoError(t, db.QueryRow("SELECT event_id FROM decision_events").Scan(&id))
@@ -138,7 +138,7 @@ func TestDecisionProjection_OpenRepairsAndIndexesLegacyGap(t *testing.T) {
 	}
 }
 
-func TestDecisionProjection_LocalProjectionFailureRollsBackJournal(t *testing.T) {
+func TestDecisionProjection_LocalProjectionFailure_RollsBackJournal(t *testing.T) {
 	s, db := emitTestStore(t)
 	seedRecoveryMachineHash(t, s)
 	// Abort late, after the journal event and derived card were both inserted.
@@ -154,7 +154,7 @@ func TestDecisionProjection_LocalProjectionFailureRollsBackJournal(t *testing.T)
 	require.Equal(t, []int{0, 0, 0}, []int{events, cards, watermark})
 }
 
-func TestDecisionProjection_TransportConfigurationPrecedesLocalScan(t *testing.T) {
+func TestDecisionProjection_TransportConfigured_PrecedesLocalScan(t *testing.T) {
 	for _, hub := range []bool{true, false} {
 		s, err := NewWithDecisionTransports(filepath.Join(t.TempDir(), "db"), slog.Default(), func() (bool, bool, error) { return hub, true, nil })
 		require.NoError(t, err)
@@ -174,7 +174,7 @@ func TestDecisionProjection_TransportConfigurationPrecedesLocalScan(t *testing.T
 	}
 }
 
-func TestDecisionProjection_IndexedTicketReferences(t *testing.T) {
+func TestDecisionProjection_TicketReferences_UseIndex(t *testing.T) {
 	s, db := emitTestStore(t)
 	seedRecoveryMachineHash(t, s)
 	require.NoError(t, s.WithTx(t.Context(), func(tx *sql.Tx) error {
@@ -199,7 +199,7 @@ func TestDecisionProjection_IndexedTicketReferences(t *testing.T) {
 	}
 }
 
-func TestDecisionProjection_LocalBaselineRequiresNonemptyScan(t *testing.T) {
+func TestDecisionProjection_LocalBaseline_RequiresNonemptyScan(t *testing.T) {
 	relay := true
 	s, err := NewWithDecisionTransports(filepath.Join(t.TempDir(), "db"), slog.Default(), func() (bool, bool, error) { return false, relay, nil })
 	require.NoError(t, err)
@@ -232,4 +232,42 @@ func decisionFactTimes(t *testing.T, db *sql.DB, request string) [4]string {
 			JOIN decision_acks ON decision_acks.decision_id=event_id WHERE event_id=?`, request).
 		Scan(&result[0], &result[1], &result[2], &result[3]))
 	return result
+}
+
+func TestDecisionTicket_OpenWithGap_FlagsReadsUntilCommit(t *testing.T) {
+	s, db := emitTestStore(t)
+	seedRecoveryMachineHash(t, s)
+	ctx := t.Context()
+	const id = "00000000-04d2-7000-8000-000000000000"
+	require.NoError(t, s.WithTx(ctx, func(tx *sql.Tx) error {
+		return emitEvent(ctx, tx, emitParams{EventID: id, NodeID: "MTIX-1", Author: "asker", OpType: model.OpComment, Payload: json.RawMessage(decisionComment)})
+	}))
+	_, err := db.Exec(`CREATE TEMP TABLE gap AS SELECT * FROM sync_events WHERE event_id='00000000-04d2-7000-8000-000000000000';
+UPDATE temp.gap SET event_id='00000000-04d3-7000-8000-000000000000';
+INSERT INTO sync_events SELECT * FROM temp.gap`)
+	require.NoError(t, err)
+	// The repair on open fails, so the gap is still there when the reader starts.
+	_, err = db.Exec(`CREATE TRIGGER block_repair BEFORE UPDATE ON decision_index_meta
+BEGIN SELECT RAISE(ABORT, 'repair blocked'); END`)
+	require.NoError(t, err)
+	reader, err := New(s.dbPath, s.logger)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, reader.Close()) })
+	check := func(want bool) {
+		t.Helper()
+		_, _, pending, err := reader.DecisionTicket(ctx, id)
+		require.NoError(t, err)
+		require.Equal(t, want, pending)
+		j, err := reader.LoadDecisionJournal(ctx, id)
+		require.NoError(t, err)
+		require.Equal(t, want, j.Rebuilding)
+	}
+	check(true)
+	_, err = db.Exec("DROP TRIGGER block_repair")
+	require.NoError(t, err)
+	stop := errors.New("abort")
+	require.ErrorIs(t, reader.withLocalTx(ctx, func(*sql.Tx) error { return stop }), stop)
+	check(true)
+	require.NoError(t, reader.CatchUpDecisionIndex(ctx))
+	check(false)
 }

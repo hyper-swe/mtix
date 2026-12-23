@@ -40,7 +40,7 @@ func (a pageKey) before(b pageKey) bool {
 
 // filterTag binds a cursor to the normalised filter and the viewer.
 func filterTag(viewer string, f DecisionFilter) string {
-	sum := sha256.Sum256([]byte(strings.Join([]string{viewer, f.Addressee, f.Asker, f.Category, f.State, strconv.FormatInt(f.Since.UnixMilli(), 10)}, "\x00")))
+	sum := sha256.Sum256([]byte(strings.Join([]string{viewer, f.Addressee, f.Asker, f.Category, f.State, strconv.FormatInt(f.Since.UnixMilli(), 10), f.Key}, "\x00")))
 	return fmt.Sprintf("%x", sum[:8])
 }
 
@@ -67,6 +67,12 @@ func parseCursor(cursor, tag string) (*pageKey, error) {
 // List returns one page of cards, newest first. The cursor and the filter are
 // bound to the viewer; an empty viewer omits the per-viewer flags.
 func (s *DecisionService) List(ctx context.Context, viewer string, f DecisionFilter) (DecisionPage, error) {
+	if err := s.checkDecisionRead(ctx); err != nil {
+		return DecisionPage{}, err
+	}
+	if f.History {
+		return s.listHistory(ctx, viewer, f)
+	}
 	limit := pageLimit(f.Limit)
 	tag := filterTag(viewer, f)
 	after, err := parseCursor(f.Cursor, tag)
@@ -87,7 +93,7 @@ func (s *DecisionService) List(ctx context.Context, viewer string, f DecisionFil
 		if lerr != nil {
 			return DecisionPage{}, lerr
 		}
-		if f.State != "" && string(l.card.State) != f.State {
+		if !l.matches(f) {
 			continue
 		}
 		if len(page.Views) == limit {
@@ -97,6 +103,16 @@ func (s *DecisionService) List(ctx context.Context, viewer string, f DecisionFil
 		page.Views = append(page.Views, s.view(l, viewer))
 	}
 	return page, nil
+}
+
+// matches applies the filters that need the loaded card. They run before the
+// page is cut, so a match is never lost on a later page.
+func (l loaded) matches(f DecisionFilter) bool {
+	if f.State != "" && string(l.card.State) != f.State {
+		return false
+	}
+	req := l.req.Payload.DecisionRequest
+	return f.Key == "" || (req != nil && req.Key == f.Key)
 }
 
 // pageLimit applies the default and the maximum page size.
@@ -109,10 +125,14 @@ func pageLimit(requested int) int {
 
 // compareDecisionIDs orders ids newest first (raised_at descending, id ascending).
 func compareDecisionIDs(a, b string) int {
-	switch ka, kb := keyOf(a), keyOf(b); {
-	case ka.before(kb):
+	return comparePageKeys(keyOf(a), keyOf(b))
+}
+
+func comparePageKeys(a, b pageKey) int {
+	switch {
+	case a.before(b):
 		return -1
-	case kb.before(ka):
+	case b.before(a):
 		return 1
 	}
 	return 0

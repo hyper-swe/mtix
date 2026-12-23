@@ -12,9 +12,10 @@ import (
 	"sync/atomic"
 )
 
-// Version 2 installs journal rewrite tracking. Rebuild version 1 projections
+// Version 2 added journal rewrite tracking. Version 3 also installs its triggers
+// in stores that an earlier build left without them. Rebuild older projections
 // once since changes made before those triggers existed left no witness.
-const decisionProjectorVersion = 2
+const decisionProjectorVersion = 3
 
 // DecisionTransports reports the live configuration, including transports
 // that have not delivered their first event yet.
@@ -24,6 +25,9 @@ type decisionMaintenance struct {
 	ready      bool // set after schema initialization, before the store is published
 	transports DecisionTransports
 	rebuilding atomic.Bool
+	pending    atomic.Bool // installed index had work when this store opened
+	diagnose   bool        // set before init: the open adds no proof table
+	proofsOwed atomic.Bool // the first committed write adds the proof table
 }
 
 // NewWithDecisionTransports supplies board configuration before the open-time
@@ -34,9 +38,31 @@ func NewWithDecisionTransports(path string, logger *slog.Logger, configured Deci
 
 func (s *Store) initializeDecisions(ctx context.Context) error {
 	return s.withSchemaTx(ctx, func(tx *sql.Tx) error {
-		_, err := decisionJournalWork(ctx, tx)
-		return err
+		work, err := decisionJournalWork(ctx, tx)
+		s.decisions.pending.Store(work == decisionRebuild || work == decisionScan)
+		if err != nil {
+			return err
+		}
+		if s.decisions.diagnose {
+			return s.deferDecisionProofTable(ctx, tx)
+		}
+		return addDecisionProofTable(ctx, tx)
 	})
+}
+
+// deferDecisionProofTable notes that an installed index has no proof table, so
+// that a diagnose-only open changes nothing and the first write adds it.
+func (s *Store) deferDecisionProofTable(ctx context.Context, tx *sql.Tx) error {
+	installed, err := tableExists(ctx, tx, "decision_index_meta")
+	if err != nil || !installed {
+		return err
+	}
+	present, err := tableExists(ctx, tx, "decision_local_proofs")
+	if err != nil {
+		return err
+	}
+	s.decisions.proofsOwed.Store(!present)
+	return nil
 }
 
 type decisionWork int
@@ -69,8 +95,10 @@ func decisionJournalWork(ctx context.Context, tx *sql.Tx) (decisionWork, error) 
 		return 0, err
 	}
 	// Retain pending repair until the first successful write consumes it.
-	_, err = tx.ExecContext(ctx, "INSERT OR REPLACE INTO temp.decision_checked VALUES(1,?,?)", version, work)
-	return work, err
+	if _, err := tx.ExecContext(ctx, "INSERT OR REPLACE INTO temp.decision_checked VALUES(1,?,?)", version, work); err != nil {
+		return work, fmt.Errorf("record decision writer witness: %w", err)
+	}
+	return work, nil
 }
 
 func inspectDecisionJournal(ctx context.Context, tx *sql.Tx) (decisionWork, error) {
@@ -116,15 +144,43 @@ func (s *Store) maintainDecisions(ctx context.Context, tx *sql.Tx, write func(*s
 		}
 		return probeErr
 	}
+	if s.decisions.proofsOwed.Load() {
+		// Before the decision work: a rebuild requires the table.
+		if err := addDecisionProofTable(ctx, tx); err != nil {
+			return err
+		}
+	}
+	stop := s.decisionSpan()
 	start, err := s.prepareDecisionWrite(ctx, tx, work)
+	stop()
 	if err != nil {
 		return err
 	}
 	if err := write(tx); err != nil {
 		return err
 	}
-	if start.Valid {
-		return s.localDecisionBaseline(ctx, tx, start.Int64)
+	if !start.Valid {
+		return nil
+	}
+	stop = s.decisionSpan()
+	defer stop()
+	return s.localDecisionBaseline(ctx, tx, start.Int64)
+}
+
+// installDecisions creates what is missing of the decision tables. A rebuild
+// never creates the proof table: on an installed index it was made at the open,
+// so its absence is a loss, and the DDL would hide it.
+func installDecisions(ctx context.Context, tx *sql.Tx, work decisionWork) error {
+	if work == decisionRebuild {
+		if err := requireDecisionProofs(ctx, tx); err != nil {
+			return err
+		}
+	}
+	// An older store can lack the rewrite triggers. Every statement keeps what
+	// exists, so a present identity row keeps its version until the rebuild.
+	// The identity row may have been invalidated; this restores it.
+	if _, err := tx.ExecContext(ctx, decisionDDL); err != nil {
+		return fmt.Errorf("create decision tables: %w", err)
 	}
 	return nil
 }
@@ -132,15 +188,9 @@ func (s *Store) maintainDecisions(ctx context.Context, tx *sql.Tx, write func(*s
 func (s *Store) prepareDecisionWrite(ctx context.Context, tx *sql.Tx, work decisionWork) (sql.NullInt64, error) {
 	var start sql.NullInt64
 	var err error
-	if work == decisionInstall {
-		if _, err = tx.ExecContext(ctx, decisionDDL); err != nil {
-			return start, fmt.Errorf("create decision tables: %w", err)
-		}
-	}
-	if work == decisionRebuild {
-		// The identity row may have been invalidated; the rebuild restores it.
-		if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO decision_index_meta(id, projector_version, watermark_rowid) VALUES (1, 0, 0)`); err != nil {
-			return start, fmt.Errorf("restore decision index identity: %w", err)
+	if work == decisionInstall || work == decisionRebuild {
+		if installErr := installDecisions(ctx, tx, work); installErr != nil {
+			return start, installErr
 		}
 	}
 	// A successful nonempty scan may establish the local-only baseline.
@@ -160,8 +210,10 @@ func (s *Store) prepareDecisionWrite(ctx context.Context, tx *sql.Tx, work decis
 		return start, err
 	}
 	// Consume the pending work in the same transaction as its effects.
-	_, err = tx.ExecContext(ctx, "UPDATE temp.decision_checked SET work=? WHERE id=1", decisionCurrent)
-	return start, err
+	if _, err := tx.ExecContext(ctx, "UPDATE temp.decision_checked SET work=? WHERE id=1", decisionCurrent); err != nil {
+		return start, fmt.Errorf("consume decision work: %w", err)
+	}
+	return start, nil
 }
 
 func (s *Store) rebuildDecisions(ctx context.Context, tx *sql.Tx) error {
@@ -185,14 +237,19 @@ func (s *Store) rebuildDecisions(ctx context.Context, tx *sql.Tx) error {
 // ReindexDecisions atomically rebuilds on the board's writer connection
 // (ADR-008 section 3.3, full rebuild in one transaction).
 func (s *Store) ReindexDecisions(ctx context.Context) error {
-	return s.withLocalTx(ctx, func(tx *sql.Tx) error { return s.rebuildDecisions(ctx, tx) })
+	return s.withLocalTx(ctx, func(tx *sql.Tx) error {
+		if err := requireDecisionProofs(ctx, tx); err != nil {
+			return err
+		}
+		return s.rebuildDecisions(ctx, tx)
+	})
 }
 
 // DecisionTicket resolves the current ticket and reports whether the previous
 // committed snapshot is being served while the writer rebuilds (ADR-008
 // section 3.3, no mutable journal fields in the index).
 func (s *Store) DecisionTicket(ctx context.Context, id string) (uid, path string, rebuilding bool, err error) {
-	rebuilding = s.decisions.rebuilding.Load()
+	rebuilding = s.decisions.pending.Load() || s.decisions.rebuilding.Load()
 	// Resolve mutable identity by the immutable request event ID.
 	err = s.readDB.QueryRowContext(ctx, `SELECT coalesce(e.uid,''),e.node_id
 		FROM decision_index i JOIN sync_events e ON e.event_id=i.decision_id WHERE i.decision_id=?`, id).Scan(&uid, &path)
@@ -240,6 +297,7 @@ func (s *Store) localDecisionBaseline(ctx context.Context, tx *sql.Tx, start int
 // CompleteDecisionCatchUpTx marks completion with the durable final cursor
 // (ADR-008 section 3.3, baseline_at is set once).
 func (s *Store) CompleteDecisionCatchUpTx(ctx context.Context, tx *sql.Tx) error {
+	defer s.decisionSpan()()
 	// Fill the singleton exactly once, including an empty completed catch-up.
 	if _, err := tx.ExecContext(ctx, `UPDATE decision_local_meta SET baseline_at=? WHERE id=1 AND baseline_at IS NULL`, decisionTime(s.storeClock()())); err != nil {
 		return fmt.Errorf("set decision baseline: %w", err)

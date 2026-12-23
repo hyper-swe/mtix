@@ -96,6 +96,11 @@ type Store struct {
 	// writerVersion is the mtix version recorded as the last writer of an
 	// export that carries history.
 	writerVersion string
+
+	// decisionIndexSpan, when set (tests only), opens a span around each
+	// decision-index write and returns its stop (MTIX-219.12). The test
+	// supplies the clock, so the store reads none.
+	decisionIndexSpan func() (stop func())
 }
 
 // New creates a new Store with the given database path.
@@ -115,7 +120,11 @@ func newWithRetry(dbPath string, logger *slog.Logger, rt openRetry) (*Store, err
 	return openStore(dbPath, logger, rt, nil)
 }
 
-func openStore(dbPath string, logger *slog.Logger, rt openRetry, configured DecisionTransports) (*Store, error) {
+func openStore(dbPath string, logger *slog.Logger, rt openRetry, configured DecisionTransports, diagnose ...bool) (*Store, error) {
+	// Every open logs, so a Store never holds a nil logger (MTIX-219).
+	if logger == nil {
+		logger = slog.Default()
+	}
 	dbPath = resolveDBPath(dbPath)
 	if err := guardEmptyDatabaseWAL(dbPath); err != nil {
 		return nil, err
@@ -166,6 +175,7 @@ func openStore(dbPath string, logger *slog.Logger, rt openRetry, configured Deci
 		dbPath:       dbPath,
 		fsType:       fsType,
 	}
+	s.decisions.diagnose = len(diagnose) > 0 && diagnose[0]
 
 	// init is idempotent; a concurrent first open can change the schema under
 	// it (SQLITE_SCHEMA) or hold the write lock, so retry transient errors.
@@ -178,6 +188,9 @@ func openStore(dbPath string, logger *slog.Logger, rt openRetry, configured Deci
 	}
 
 	s.decisions.ready = true
+	if !s.decisions.diagnose {
+		s.indexDecisionGap(ctx)
+	}
 	return s, nil
 }
 
@@ -469,7 +482,7 @@ func openReadOnlyStore(ctx context.Context, dbPath string, logger *slog.Logger,
 		}
 		return nil, checkErr
 	}
-	return &Store{
+	s := &Store{
 		writeDB:      roDB,
 		readDB:       newReadPool(roDB),
 		logger:       logger,
@@ -479,7 +492,9 @@ func openReadOnlyStore(ctx context.Context, dbPath string, logger *slog.Logger,
 		writeRefused: true,
 		fsType:       fsType,
 		dbPath:       dbPath,
-	}, nil
+	}
+	s.markDecisionIndexBehind(ctx)
+	return s, nil
 }
 
 // storeClock returns the store's injected clock so write helpers that hold only

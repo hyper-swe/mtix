@@ -20,6 +20,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// publishServeRecord models older listeners without an instance binding.
+func publishServeRecord(mtixDir string, pid int, host string, port int, startedAt time.Time) error {
+	return writeServeRecord(mtixDir, serveRecord{
+		PID: pid, Port: port, Host: host, StartedAt: startedAt.UTC().Format(time.RFC3339),
+	})
+}
+
 // recordFor writes a serve record for this live process at the server's port.
 func recordFor(t *testing.T, srv *httptest.Server) string {
 	t.Helper()

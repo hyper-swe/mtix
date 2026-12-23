@@ -141,6 +141,7 @@ func (r decisionRow) saveRequest(ctx context.Context, tx *sql.Tx, to string, req
 	}
 	digest := sha256.Sum256([]byte(r.id))
 	// Seed each request independently. Echo resolution and other state transitions belong to the fold.
+	// No reader uses decision_index.state: it records only the initial validation result.
 	_, err := tx.ExecContext(ctx, `INSERT INTO decision_index(decision_id,short_id,asker,addressee,key,category,state,deadline,raised_at,invalid_reason)
 	VALUES(?,?,?,?,?,?,?,?,?,?)`, r.id, fmt.Sprintf("d-%x", digest[:4]), r.author, to, nullableString(request.Key), nullableString(request.Category), state, nullableString(request.Deadline), decisionRaisedAt(r.id), nullableString(reason))
 	if err != nil {

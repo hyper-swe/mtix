@@ -47,6 +47,8 @@ var readScopeTools = map[string]bool{
 	"mtix_progress":        true,
 	"mtix_inbox":           true,
 	"mtix_inbox_wait":      true,
+	"mtix_decision_list":   true,
+	"mtix_decision_show":   true,
 	"mtix_dep_show":        true,
 	"mtix_sync_workflow":   true,
 	"mtix_agent_work":      true,

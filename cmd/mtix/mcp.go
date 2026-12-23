@@ -110,6 +110,7 @@ func registerMCPTools(reg *mcp.ToolRegistry) string {
 		}
 	}
 	mcp.RegisterAllTools(reg, mcp.ToolSet{
+		Decision:   newMCPDecisionService(),
 		Node:       app.nodeSvc,
 		Background: app.bgSvc,
 		Context:    app.ctxSvc,
@@ -244,4 +245,17 @@ func createFileLogger() (*slog.Logger, error) {
 	return slog.New(slog.NewTextHandler(f, &slog.HandlerOptions{
 		Level: slog.LevelInfo,
 	})), nil
+}
+
+// newMCPDecisionService builds the decision service over the open board store.
+func newMCPDecisionService() *service.DecisionService {
+	if app.store == nil {
+		return nil
+	}
+	svc, err := service.NewDecisionService(service.NewSQLiteDecisionStore(app.store),
+		service.DecisionConfig{RequiredLinkKind: app.configSvc.DecisionLinkKind, MaxRefusals: app.configSvc.DecisionMaxRefusals, AwaitingOutcomeDays: app.configSvc.DecisionAwaitingDays, Now: utcNow})
+	if err != nil {
+		return nil
+	}
+	return svc
 }

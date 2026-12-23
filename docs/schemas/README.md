@@ -5,6 +5,7 @@
 - `fixtures/request.json` and `fixtures/request-duplicates.json` have the same canonical representation. Feed the duplicate fixture to the ingest parser as **raw bytes**. At each object level the last member wins. An author or push validator must reject that same input.
 - `fixtures/request-hashes.json` gives the lowercase SHA-256 digests. The payload hash includes unknown fields. The identity hash removes only the top-level `request_key` and `supersedes` before RFC 8785 serialization. Apply typed defaults after hashing.
 - `fixtures/answer.json`, `outcome.json`, `refused.json`, `withdraw.json` and `answered-elsewhere.json` illustrate the remaining event variants. `fixtures/tty-session-vectors.json` supplies literal JSON tokens to insert into `evidence.tty_session`. Omission means the answer has no controlling terminal.
+- `fixtures/outcome-zero.json` records sequence zero. Preserve `seq: 0` when reading or writing a receipt; omit `seq` only if it was not supplied.
 - `fixtures/resource-open.json` is a card for the example request. The request event ID is the answer's `target`.
 
 The schemas check decoded structures. The model also checks raw size, nesting depth, I-JSON encoding, UTF-8 byte caps, parallel ticket arrays and cross-field references. Answer validation needs the request to check option input, required notes and opened link indexes. Unknown display values remain visible. A future version or unknown authority value makes a request unsupported and excludes a dependent event from the fold.

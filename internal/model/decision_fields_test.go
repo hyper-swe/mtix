@@ -104,6 +104,7 @@ func TestDecisionFields_RequestMetadata(t *testing.T) {
 	verifyDecisionFields(t, []fieldCase{
 		{"request", "links.required", false, nil},
 		{"request", "links.open_before_answer", true, 1},
+		{"request", "deadline", "2026-10-30T12:00:00+00:00", "2026-10-30T12:00:00-00:00"},
 		{"request", "deadline", "2026-10-30T12:00:00Z", "2026-10-30T12:00:00+05:00"},
 		{"request", "answerable_by", "any", 1},
 		{"request", "requires_outcome", false, nil},

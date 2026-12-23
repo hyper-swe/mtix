@@ -221,7 +221,9 @@ The test: *"If an agent reads only the assembled context from root to this node,
 
 See the auto-generated `CONTEXT_CHAIN.md` in your project's `.mtix/docs/` for detailed examples.
 
-## Available Tools (38)
+## Available Tools
+
+**Decisions:** `mtix_decision_list` and `mtix_decision_show` read cards. The write tools are `mtix_decision_raise`, `mtix_decision_answer`, `mtix_decision_outcome` and `mtix_decision_withdraw`. See [Decisions over MCP](../USERMANUAL.md#decisions-over-mcp) for identity, inputs and retries.
 
 Once connected, the following MCP tools are available:
 

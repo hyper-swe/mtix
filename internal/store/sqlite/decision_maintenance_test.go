@@ -16,7 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestDecisionProjection_DamagedComment(t *testing.T) {
+func TestDecisionProjection_DamagedComment_AdvancesWatermark(t *testing.T) {
 	s, db := emitTestStore(t)
 	seedRecoveryMachineHash(t, s)
 	require.NoError(t, s.WithTx(t.Context(), func(tx *sql.Tx) error {
@@ -45,7 +45,7 @@ func TestDecisionProjection_DamagedComment(t *testing.T) {
 	check()
 }
 
-func TestDecisionProjection_DataVersionGate(t *testing.T) {
+func TestDecisionProjection_DataVersionChange_RechecksIndex(t *testing.T) {
 	s, db := emitTestStore(t)
 	// A deliberately stale version is observable only if the identity probe runs.
 	_, err := s.writeDB.Exec("UPDATE decision_index_meta SET projector_version=0")
@@ -71,14 +71,14 @@ func TestDecisionProjection_DataVersionGate(t *testing.T) {
 	require.Equal(t, decisionProjectorVersion, version)
 }
 
-func TestDecisionBaseline_CompletedRelaySkipsWriter(t *testing.T) {
+func TestDecisionBaseline_CompletedRelay_SkipsWriter(t *testing.T) {
 	s, _ := emitTestStore(t)
 	require.NoError(t, s.CompleteDecisionCatchUp(t.Context(), true))
 	require.NoError(t, s.writeDB.Close())
 	require.NoError(t, s.CompleteDecisionCatchUp(t.Context(), true))
 }
 
-func TestDecisionProjection_MaintenanceFaultsRollBack(t *testing.T) {
+func TestDecisionProjection_MaintenanceFaults_RollBack(t *testing.T) {
 	for _, tc := range []struct{ name, damage, want string }{
 		{"identity", "ALTER TABLE sync_events RENAME TO unavailable", "check decision index identity"},
 		{"watermark", "CREATE TRIGGER deny_watermark BEFORE UPDATE OF watermark_rowid ON decision_index_meta BEGIN SELECT RAISE(ABORT,'watermark refused'); END", "advance decision watermark: constraint failed: watermark refused"},
@@ -108,10 +108,10 @@ func TestDecisionProjection_MaintenanceFaultsRollBack(t *testing.T) {
 	}
 }
 
-func TestDecisionProjection_LegacySchemaInstalledOnWrite(t *testing.T) {
+func TestDecisionProjection_LegacySchema_InstallsOnWrite(t *testing.T) {
 	s, db := emitTestStore(t)
 	// Simulate a released v4 board whose schema contains no A2 tables.
-	for _, table := range []string{"decision_index_meta", "decision_events", "decision_index", "decision_first_seen", "decision_local_meta", "decision_local_writes", "decision_acks", "decision_ticket_refs"} {
+	for _, table := range []string{"decision_index_meta", "decision_events", "decision_index", "decision_first_seen", "decision_local_meta", "decision_local_writes", "decision_acks", "decision_ticket_refs", "decision_local_proofs"} {
 		_, err := db.Exec("DROP TABLE " + table)
 		require.NoError(t, err)
 	}
@@ -124,6 +124,10 @@ func TestDecisionProjection_LegacySchemaInstalledOnWrite(t *testing.T) {
 		require.Equal(t, want, tables)
 	}
 	check(0)
+	stale, probeErr := reopened.DecisionIndexStale(t.Context())
+	require.NoError(t, probeErr)
+	require.False(t, stale)
+	check(0)
 	_, _, _, lookupErr := reopened.DecisionTicket(t.Context(), "absent")
 	require.ErrorIs(t, lookupErr, sql.ErrNoRows)
 	after, readErr := reopened.DecisionSeenAfterBaseline(t.Context(), "absent")
@@ -134,10 +138,10 @@ func TestDecisionProjection_LegacySchemaInstalledOnWrite(t *testing.T) {
 	require.ErrorIs(t, reopened.WithTx(t.Context(), func(*sql.Tx) error { return abort }), abort)
 	check(0)
 	require.NoError(t, reopened.CompleteDecisionCatchUp(t.Context(), true))
-	check(8)
+	check(9)
 }
 
-func TestDecisionProjection_IdentityFailurePreservesApplyError(t *testing.T) {
+func TestDecisionProjection_IdentityFailure_PreservesApplyError(t *testing.T) {
 	s, db := emitTestStore(t)
 	seedRecoveryMachineHash(t, s)
 	require.NoError(t, s.WithTx(t.Context(), func(tx *sql.Tx) error {
@@ -151,21 +155,50 @@ func TestDecisionProjection_IdentityFailurePreservesApplyError(t *testing.T) {
 	require.ErrorContains(t, err, "own-event check")
 }
 
-func TestDecisionProjection_OpenPreservesBoardBytes(t *testing.T) {
-	s, path := newDurabilityTestStore(t)
-	seedCountEvent(t, s, 1, "comment", decisionComment)
-	require.NoError(t, s.Close())
-	before, err := os.ReadFile(path)
-	require.NoError(t, err)
-	reopened, err := New(path, s.logger)
-	require.NoError(t, err)
-	require.NoError(t, reopened.Close())
-	after, err := os.ReadFile(path)
-	require.NoError(t, err)
-	require.Equal(t, sha256.Sum256(before), sha256.Sum256(after))
+// An open writes the board only to repair a decision index that is behind: a
+// current board keeps its bytes, a board with a gap is repaired once, and an
+// open for diagnosis never writes (MTIX-219).
+func TestDecisionProjection_Open_PreservesBoardBytes(t *testing.T) {
+	sum := func(t *testing.T, path string) [sha256.Size]byte {
+		t.Helper()
+		body, err := os.ReadFile(path)
+		require.NoError(t, err)
+		return sha256.Sum256(body)
+	}
+	reopen := func(t *testing.T, open func() (*Store, error)) {
+		t.Helper()
+		s, err := open()
+		require.NoError(t, err)
+		require.NoError(t, s.Close())
+	}
+
+	t.Run("no gap", func(t *testing.T) {
+		s, path := newDurabilityTestStore(t)
+		require.NoError(t, s.Close())
+		before := sum(t, path)
+		reopen(t, func() (*Store, error) { return New(path, s.logger) })
+		require.Equal(t, before, sum(t, path))
+	})
+
+	t.Run("gap", func(t *testing.T) {
+		s, path := newDurabilityTestStore(t)
+		seedCountEvent(t, s, 1, "comment", decisionComment)
+		require.NoError(t, s.Close())
+		before := sum(t, path)
+
+		reopen(t, func() (*Store, error) { return NewForDiagnosis(path, s.logger, nil) })
+		require.Equal(t, before, sum(t, path), "diagnosis writes nothing")
+
+		reopen(t, func() (*Store, error) { return New(path, s.logger) })
+		repaired := sum(t, path)
+		require.NotEqual(t, before, repaired, "the open repaired the gap")
+
+		reopen(t, func() (*Store, error) { return New(path, s.logger) })
+		require.Equal(t, repaired, sum(t, path), "repaired once")
+	})
 }
 
-func TestDecisionProjection_FailedRepairsPreserveSnapshot(t *testing.T) {
+func TestDecisionProjection_FailedRepairs_PreserveSnapshot(t *testing.T) {
 	for _, tc := range []struct{ name, ddl, want string }{
 		{"reset", "CREATE TRIGGER deny_reset BEFORE DELETE ON decision_index BEGIN SELECT RAISE(ABORT,'reset denied'); END", "reset decision projection"},
 		{"event", "CREATE TRIGGER deny_event BEFORE INSERT ON decision_events BEGIN SELECT RAISE(ABORT,'event denied'); END", "event denied"},
@@ -187,7 +220,7 @@ func TestDecisionProjection_FailedRepairsPreserveSnapshot(t *testing.T) {
 	}
 }
 
-func TestDecisionProjection_ReaderErrors(t *testing.T) {
+func TestDecisionProjection_ReaderErrors_Propagate(t *testing.T) {
 	s, _ := emitTestStore(t)
 	require.NoError(t, s.readDB.Close())
 	_, _, _, err := s.DecisionTicket(t.Context(), "any")
@@ -197,7 +230,7 @@ func TestDecisionProjection_ReaderErrors(t *testing.T) {
 	require.ErrorContains(t, s.CompleteDecisionCatchUp(t.Context(), true), "database is closed")
 }
 
-func TestDecisionProjection_JournalScanErrors(t *testing.T) {
+func TestDecisionProjection_JournalScanErrors_Propagate(t *testing.T) {
 	s, _ := emitTestStore(t)
 	for _, tc := range []struct{ name, ddl, want string }{
 		{"missing journal", "ALTER TABLE sync_events RENAME TO unavailable", "read decision journal gap"},
@@ -220,7 +253,7 @@ func TestDecisionProjection_JournalScanErrors(t *testing.T) {
 	}
 }
 
-func TestDecisionProjection_InvalidRecipientRetained(t *testing.T) {
+func TestDecisionProjection_InvalidRecipient_Retained(t *testing.T) {
 	s, db := emitTestStore(t)
 	seedCountEvent(t, s, 1, "comment", strings.Replace(decisionComment, `"human"`, `[]`, 1))
 	seedCountEvent(t, s, 2, "comment", `{"body":"unstructured"}`)

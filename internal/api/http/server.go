@@ -8,6 +8,8 @@ package http
 
 import (
 	"context"
+	"crypto/rand"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -46,6 +48,7 @@ type Server struct {
 	logger        *slog.Logger
 	clock         func() time.Time
 	startedAt     time.Time
+	instanceID    string
 	wsHub         *WSHub
 	nodeSvc       NodeReader
 	nodeWriter    NodeWriter
@@ -66,6 +69,13 @@ type Server struct {
 	// onAddressedSend requests a push after an addressed comment commits
 	// (MTIX-112.20.2); nil means the comment route stays silent about pushing.
 	onAddressedSend AddressedSendHook
+	// decisionReads and decisionWrites serve /api/v1/decisions (ADR-008 section
+	// 9.2, MTIX-219.18). Without a reader every decisions route answers 503,
+	// without a writer every change does.
+	decisionReads    DecisionReader
+	decisionWrites   DecisionWriter
+	decisionCfg      DecisionRESTConfig
+	decisionInstance *decisionInstance
 }
 
 // NewServer creates a new HTTP server with all middleware configured.
@@ -83,7 +93,7 @@ func NewReadOnlyServer(read ReadServices, logger *slog.Logger, config ServerConf
 	return newServer(Services{Read: read}, logger, config, clock, true)
 }
 
-func newServer(services Services, logger *slog.Logger, config ServerConfig, clock func() time.Time, readOnly bool) *Server {
+func (config ServerConfig) withServeDefaults() ServerConfig {
 	if config.Bind == "" {
 		config.Bind = "127.0.0.1"
 	}
@@ -93,6 +103,11 @@ func newServer(services Services, logger *slog.Logger, config ServerConfig, cloc
 	if config.Version == "" {
 		config.Version = "dev"
 	}
+	return config
+}
+
+func newServer(services Services, logger *slog.Logger, config ServerConfig, clock func() time.Time, readOnly bool) *Server {
+	config = config.withServeDefaults()
 	if clock == nil {
 		clock = time.Now
 	}
@@ -110,12 +125,13 @@ func newServer(services Services, logger *slog.Logger, config ServerConfig, cloc
 	go hub.Run()
 
 	s := &Server{
-		router:    router,
-		config:    config,
-		logger:    logger,
-		clock:     clock,
-		startedAt: clock(),
-		wsHub:     hub,
+		router:     router,
+		config:     config,
+		logger:     logger,
+		clock:      clock,
+		startedAt:  clock(),
+		instanceID: rand.Text(),
+		wsHub:      hub,
 
 		nodeSvc:       services.Read.Nodes,
 		nodeWriter:    services.Write.Nodes,
@@ -184,6 +200,7 @@ func (s *Server) setupRoutes() {
 		s.registerAgentRoutes(v1)
 		s.registerAdminRoutes(v1)
 		s.registerBulkRoutes(v1)
+		s.registerDecisionRoutes(v1)
 	}
 
 	// Mount embedded SPA UI at root per FR-9.1.
@@ -218,11 +235,24 @@ func (s *Server) Router() *gin.Engine {
 // network exposure when the bind address is not loopback: localhost, ::1
 // and the rest of 127.0.0.0/8 are loopback (NFR-5.2, MTIX-95.14).
 func (s *Server) Start() error {
-	addr := net.JoinHostPort(s.config.Bind, s.config.Port)
+	listener, err := s.Listen()
+	if err != nil {
+		return err
+	}
+	return s.httpSrv.Serve(listener)
+}
+
+// Listen prepares the server and binds its address before local registration.
+func (s *Server) Listen() (net.Listener, error) {
+	host := s.config.Bind
+	if host == "localhost" {
+		host = "127.0.0.1"
+	}
+	addr := net.JoinHostPort(host, s.config.Port)
 
 	// NFR-5.2 / MTIX-220: a network bind needs --insecure-bind and a token.
 	if err := CheckExposure(s.config.Bind, s.config.InsecureBind, s.config.AuthToken != ""); err != nil {
-		return err
+		return nil, err
 	}
 	if !isLoopbackHost(s.config.Bind) {
 		fmt.Fprintf(s.warnOut, "\n"+
@@ -231,25 +261,42 @@ func (s *Server) Start() error {
 			addr)
 	}
 
-	s.httpSrv = &http.Server{
-		Addr:              addr,
-		Handler:           s.router,
-		ReadHeaderTimeout: 10 * time.Second,
-	}
+	s.httpSrv = newHTTPServer(addr, s.router, 8*time.Second)
 
 	s.logger.Info("starting HTTP server", "addr", addr, "version", s.config.Version)
-	return s.httpSrv.ListenAndServe()
+	return net.Listen("tcp", addr)
 }
 
-// Shutdown gracefully shuts down the server per FR-7.1.
-// Stops accepting connections, waits for in-flight requests (10s timeout),
-// then closes the database cleanly.
+func newHTTPServer(addr string, handler http.Handler, limit time.Duration) *http.Server {
+	return &http.Server{Addr: addr, Handler: decisionTransport(handler, limit), ReadHeaderTimeout: 10 * time.Second}
+}
+
+// ShutdownNotice starts a diagnostic timer, not a deadline. Call the
+// returned function when the step finishes to join any pending notice.
+func ShutdownNotice(out io.Writer, step string) func() {
+	if out == nil {
+		out = os.Stderr
+	}
+	done := make(chan struct{})
+	timer := time.AfterFunc(10*time.Second, func() {
+		defer close(done)
+		fmt.Fprintf(out, "mtix serve: still waiting for %s\n", step)
+	})
+	return func() {
+		if !timer.Stop() {
+			<-done
+		}
+	}
+}
+
+// Shutdown drains HTTP requests before closing storage. The caller controls
+// cancellation; signal handling waits for writes rather than abandoning them.
 func (s *Server) Shutdown(ctx context.Context) error {
 	s.logger.Info("initiating graceful shutdown")
-
-	// Create timeout context for shutdown.
-	shutdownCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
+	if i := s.decisionInstance; i != nil {
+		i.store.closing.Store(true)
+	}
+	var failure error
 
 	// Close WebSocket hub — disconnects all clients gracefully.
 	if s.wsHub != nil {
@@ -258,36 +305,56 @@ func (s *Server) Shutdown(ctx context.Context) error {
 
 	// Shut down HTTP server.
 	if s.httpSrv != nil {
-		if err := s.httpSrv.Shutdown(shutdownCtx); err != nil {
+		stop := ShutdownNotice(s.warnOut, "active HTTP requests to finish")
+		err := s.httpSrv.Shutdown(ctx)
+		stop()
+		if err != nil {
 			s.logger.Error("http server shutdown error", "error", err)
-			return fmt.Errorf("http shutdown: %w", err)
+			failure = errors.Join(fmt.Errorf("http shutdown: %w", err), s.httpSrv.Close())
 		}
 	}
 
 	// Close database.
 	if s.adminWriter != nil {
-		if err := s.adminWriter.Close(); err != nil {
+		stop := ShutdownNotice(s.warnOut, "the database to close")
+		err := s.adminWriter.Close()
+		stop()
+		if err != nil {
 			s.logger.Error("database close error", "error", err)
-			return fmt.Errorf("database close: %w", err)
+			failure = errors.Join(failure, fmt.Errorf("database close: %w", err))
 		}
 	}
 
 	s.logger.Info("shutdown complete")
-	return nil
+	return failure
 }
 
 // ListenAndServeWithGracefulShutdown starts the server and handles OS signals.
 func (s *Server) ListenAndServeWithGracefulShutdown() error {
+	listener, err := s.Listen()
+	if err != nil {
+		return err
+	}
+	return s.ServeWithGracefulShutdown(listener)
+}
+
+// ServeWithGracefulShutdown serves the listener prepared by Listen.
+func (s *Server) ServeWithGracefulShutdown(listener net.Listener) error {
+	sigCh := make(chan os.Signal, 1)
+	signals := []os.Signal{syscall.SIGINT, syscall.SIGTERM}
+	if !signal.Ignored(syscall.SIGHUP) {
+		signals = append(signals, syscall.SIGHUP)
+	}
+	signal.Notify(sigCh, signals...)
+	defer signal.Stop(sigCh)
 	errCh := make(chan error, 1)
 	go func() {
-		if err := s.Start(); err != nil && err != http.ErrServerClosed {
-			errCh <- err
+		err := s.httpSrv.Serve(listener)
+		if errors.Is(err, http.ErrServerClosed) {
+			err = nil
 		}
+		errCh <- err
 	}()
-
-	// Wait for interrupt signal.
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 
 	select {
 	case sig := <-sigCh:
@@ -298,9 +365,17 @@ func (s *Server) ListenAndServeWithGracefulShutdown() error {
 	}
 }
 
+// InstanceID identifies this launch for the local serve record. It guards
+// against a mix-up of servers, not against a hostile local program.
+func (s *Server) InstanceID() string { return s.instanceID }
+
 // handleHealth returns server health status per FR-7.3b, including the
 // build version from ServerConfig.Version (MTIX-95.14).
 func (s *Server) handleHealth(c *gin.Context) {
+	peer, _, err := net.SplitHostPort(c.Request.RemoteAddr)
+	if err == nil && isLoopbackHost(s.config.Bind) && net.ParseIP(peer).IsLoopback() {
+		c.Header("X-Mtix-Serve-Instance", s.instanceID)
+	}
 	uptime := s.clock().Sub(s.startedAt).Seconds()
 	c.JSON(http.StatusOK, gin.H{
 		"status":         "ok",

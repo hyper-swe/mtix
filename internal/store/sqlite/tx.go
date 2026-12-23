@@ -58,7 +58,7 @@ func (s *Store) withWriteTx(ctx context.Context, fn func(tx *sql.Tx) error, noti
 	defer func() {
 		if p := recover(); p != nil {
 			// Rollback on panic, then re-panic.
-			if rbErr := tx.Rollback(); rbErr != nil {
+			if rbErr := rollbackWrite(ctx, tx); rbErr != nil {
 				s.logger.Error("rollback after panic failed",
 					"panic", p,
 					"rollback_error", rbErr,
@@ -70,7 +70,7 @@ func (s *Store) withWriteTx(ctx context.Context, fn func(tx *sql.Tx) error, noti
 
 	err = s.maintainDecisions(ctx, tx, fn)
 	if err != nil {
-		if rbErr := tx.Rollback(); rbErr != nil {
+		if rbErr := rollbackWrite(ctx, tx); rbErr != nil {
 			// Both the original error and rollback error matter.
 			return s.classifyWriteError(fmt.Errorf("rollback failed (%w) after error: %w", rbErr, err))
 		}
@@ -82,13 +82,25 @@ func (s *Store) withWriteTx(ctx context.Context, fn func(tx *sql.Tx) error, noti
 		return s.classifyWriteError(wrapBusyError(err))
 	}
 
+	s.decisions.pending.Store(false)
 	s.decisions.rebuilding.Store(false)
-	wtx.Release(ctx) // the callbacks below write on the pool, so the connection must be free
+	s.decisions.proofsOwed.Store(false) // added by this commit, if it was owed
+	wtx.Release(ctx)                    // the callbacks below write on the pool, so the connection must be free
 	if notify {
 		s.notifyCommitted(ctx)
 	}
 
 	return nil
+}
+
+// Cancellation can let database/sql finish rollback before the caller.
+// Match only its exact sentinel, never a combined driver error.
+func rollbackWrite(ctx context.Context, tx *sql.Tx) error {
+	err := tx.Rollback()
+	if err == sql.ErrTxDone && ctx.Err() != nil { //nolint:errorlint // preserve wrapped driver errors
+		return nil
+	}
+	return err
 }
 
 // notifyCommitted runs what follows a committed write: the version-clock

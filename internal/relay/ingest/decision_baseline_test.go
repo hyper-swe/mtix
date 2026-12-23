@@ -16,7 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestDecisionBaseline_RelayDrain(t *testing.T) {
+func TestDecisionBaseline_RelayDrain_SetsBaseline(t *testing.T) {
 	for _, initialFiles := range []bool{false, true} {
 		r := newPeerRig(t)
 		in, err := ingest.New(r.config())
@@ -55,7 +55,7 @@ func (f *fakeStore) CompleteDecisionCatchUp(ctx context.Context, relay bool) err
 	return f.inner.CompleteDecisionCatchUp(ctx, relay)
 }
 
-func TestDecisionBaseline_RelayPartialTail(t *testing.T) {
+func TestDecisionBaseline_RelayPartialTail_LeavesBaselineUnset(t *testing.T) {
 	r := newPeerRig(t)
 	ev := event(t, model.OpCreateNode, "PROJ-1", 1, &model.CreateNodePayload{Title: "partial"})
 	r.publish(t, fleetKey, marshalEvents(t, ev)...)
@@ -76,7 +76,7 @@ func TestDecisionBaseline_RelayPartialTail(t *testing.T) {
 	}
 }
 
-func TestDecisionBaseline_RelayIncompleteDrain(t *testing.T) {
+func TestDecisionBaseline_RelayIncompleteDrain_LeavesBaselineUnset(t *testing.T) {
 	for _, tc := range []string{"stalled", "quarantined"} {
 		t.Run(tc, func(t *testing.T) {
 			r := newPeerRig(t)

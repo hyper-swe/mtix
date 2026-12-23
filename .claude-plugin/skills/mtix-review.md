@@ -19,6 +19,16 @@ allowed-tools:
 
 Before auditing any task, call `mcp__mtix__mtix_context` to understand the full context chain. Verify that each node in the chain adds meaningful detail — gaps in context are compliance gaps.
 
+## Decisions
+
+Attach the evidence to the question, not just to a comment:
+
+`mtix decisions raise PROJ-7 --to maintainer --answerable-by user --question "Accept this change?" --option accept="Accept|Proceed with the change" --option revise="Revise|Return for edits" --link-open review=https://example.org/review/7`
+
+Never include secrets, passwords, tokens, keys or private personal data in the background: every replica receives it.
+
+Use `--link` for a reference, `--link-required` for required evidence and `--link-open` when the answerer must open it first. Inspect the target and revision before answering. Only after opening the first link, declare it with `--opened-link 0` (indices start at zero). The declaration alone does not prove review. Never answer your own request.
+
 ## Traceability Audit
 
 Every completed (`done`) task must have:

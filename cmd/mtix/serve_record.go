@@ -20,7 +20,7 @@ import (
 )
 
 // serveRecordFile is the serve-address record inside .mtix/ (MTIX-232). It is
-// read only by mtix url. It is deliberately NOT the PID lock (mtix.pid): that
+// used by mtix url and decisions show. It is NOT the PID lock (mtix.pid): that
 // file switches on REST routing of CLI commands (FR-14.1b), which serve must
 // not do as a side effect of being discoverable.
 const serveRecordFile = "serve.json"
@@ -30,19 +30,25 @@ const serveHealthTimeout = 750 * time.Millisecond
 
 // serveRecord is the content of the serve-address record.
 type serveRecord struct {
-	PID       int    `json:"pid"`
-	Port      int    `json:"port"`
-	Host      string `json:"host"`
-	StartedAt string `json:"started_at,omitempty"`
+	PID        int    `json:"pid"`
+	Port       int    `json:"port"`
+	Host       string `json:"host"`
+	StartedAt  string `json:"started_at,omitempty"`
+	InstanceID string `json:"instance_id,omitempty"`
+	BoardDir   string `json:"board_dir,omitempty"`
 }
 
-// publishServeRecord writes the record atomically (temp file, fsync, rename)
-// with owner-only permissions. startedAt comes from the caller's injected
-// clock; this function never reads the wall clock.
-func publishServeRecord(mtixDir string, pid int, host string, port int, startedAt time.Time) (err error) {
-	data, err := json.Marshal(serveRecord{
-		PID: pid, Port: port, Host: host, StartedAt: startedAt.UTC().Format(time.RFC3339),
-	})
+func serveBoardDir(dir string) (string, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(abs)
+}
+
+// writeServeRecord publishes the record atomically with owner-only permissions.
+func writeServeRecord(mtixDir string, rec serveRecord) (err error) {
+	data, err := json.Marshal(rec)
 	if err != nil {
 		return fmt.Errorf("encode serve record: %w", err)
 	}
@@ -183,6 +189,10 @@ func probeServeHealth(rec serveRecord) bool {
 		return false
 	}
 	defer func() { _ = resp.Body.Close() }()
+	return validServeHealth(resp)
+}
+
+func validServeHealth(resp *http.Response) bool {
 	var body struct {
 		Status string `json:"status"`
 		Error  struct {
@@ -221,7 +231,16 @@ func announceServe(cfg serveAnnounceConfig) func() {
 		cfg.logger.Warn("serve record not published: another serve is already recorded", "pid", existing.PID)
 		return noop
 	}
-	if err := publishServeRecord(mtixDir, pid, cfg.host, port, cfg.now()); err != nil {
+	board, boardErr := serveBoardDir(mtixDir)
+	if boardErr != nil {
+		cfg.logger.Warn("serve record not published: cannot resolve board directory")
+		return noop
+	}
+	rec := serveRecord{
+		PID: pid, Host: cfg.host, Port: port, StartedAt: cfg.now().UTC().Format(time.RFC3339),
+		InstanceID: cfg.instanceID, BoardDir: board,
+	}
+	if err := writeServeRecord(mtixDir, rec); err != nil {
 		cfg.logger.Warn("serve record not published", "error", err)
 		return noop
 	}
@@ -235,6 +254,7 @@ func announceServe(cfg serveAnnounceConfig) func() {
 // serveAnnounceConfig carries what announceServe needs from the serve setup.
 type serveAnnounceConfig struct {
 	host, port string
+	instanceID string
 	now        func() time.Time
 	logger     *slog.Logger
 }

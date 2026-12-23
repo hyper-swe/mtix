@@ -10,6 +10,7 @@ import { NodeDetailView } from "./NodeDetailView";
 import { NodeListView } from "./NodeListView";
 import { DashboardView } from "./DashboardView";
 import { KanbanView } from "./KanbanView";
+import { DecisionsPage } from "../decisions/DecisionsPage";
 import type { useNodeStore } from "../hooks/useNodeStore";
 import * as api from "../api";
 
@@ -39,6 +40,8 @@ export function MainContent({ nodeStore }: MainContentProps) {
         />
       ) : view === "dashboard" ? (
         <DashboardView onNavigate={selectNode} />
+      ) : view === "decisions" ? (
+        <DecisionsPage />
       ) : view === "kanban" ? (
         <KanbanView nodeStore={nodeStore} />
       ) : view === "stale" ? (

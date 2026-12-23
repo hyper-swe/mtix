@@ -234,7 +234,18 @@
       "TestRotation_BothEpochsLiveReadsTheWholeStream",
       "TestRotation_RecordsDoNotTravelAcrossTheEpochBoundary",
       "TestRotation_PublisherWritesUnderTheCurrentEpoch",
-      "TestWriter_EpochBumpsOpenAFreshSegment"
+      "TestWriter_EpochBumpsOpenAFreshSegment",
+      "TestRotatedKey_PublisherContinuesItsStream",
+      "TestRotatedKey_TailCheckStillSeesARestoredJournal",
+      "TestRotatedKey_UnrecordedRecordsAreAdopted",
+      "TestRotatedKey_AdoptionReadsAllOwnSegments",
+      "TestRotatedKey_PartialNewSegmentIsReplaced",
+      "TestRotatedKey_RepublishFindsARecordOfTheOldEpoch",
+      "TestRotatedKey_WithoutTheOldKeyNothingIsPublished",
+      "TestRotatedKey_ResetPeerWorksWithoutTheOldKey",
+      "TestScan_KeyForSelectsByTheHeadersKeyEpoch",
+      "TestWriter_AnotherKeyEpochWithoutItsKeyIsRefused",
+      "TestWriter_NewPubEpochWithoutTheOldKey"
     ]
   },
   {

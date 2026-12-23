@@ -160,6 +160,7 @@ func Open(cfg StackConfig) (*Stack, error) {
 	doc := meta.doc
 
 	var ring *keyring.Ring
+	var keyFor func(uint16) ([]byte, error)
 	var key []byte
 	var epoch uint16
 	if doc.Authenticated {
@@ -173,6 +174,7 @@ func Open(cfg StackConfig) (*Stack, error) {
 		if key, err = ring.For(epoch); err != nil {
 			return nil, err
 		}
+		keyFor = ring.For
 	}
 
 	// Lstat each component before creating anything: a link planted at
@@ -189,6 +191,7 @@ func Open(cfg StackConfig) (*Stack, error) {
 		Key:             key,
 		Unauthenticated: !doc.Authenticated,
 		KeyEpoch:        epoch,
+		KeyFor:          keyFor,
 		MaxSegmentBytes: cfg.MaxSegmentBytes,
 		BatchLimit:      cfg.BatchLimit,
 		Logger:          log,

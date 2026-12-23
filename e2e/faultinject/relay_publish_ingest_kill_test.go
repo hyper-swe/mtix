@@ -59,10 +59,9 @@ func TestRelayKill9DuringPublish_RestartRecoversTornSealAndReaderConverges(t *te
 			assertReaderReconciles(t, rig, tornBytes > 0)
 		})
 	}
-	t.Run("kill_inside_new_segment_header", func(t *testing.T) {
-		t.Skip("MTIX-64.13: a kill inside a new segment's header leaves a file the writer cannot reopen " +
-			"(segment header is not fully written); asserted once that defect is fixed")
-	})
+	// A kill inside a new segment's header is covered by
+	// TestRelayKill9DuringSegmentCreation_NextTickPublishesEveryEventOnce
+	// (MTIX-64.13).
 	require.Positive(t, landed, "no staged kill landed on a live publisher in any subtest")
 }
 

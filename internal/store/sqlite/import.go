@@ -177,12 +177,7 @@ func (s *Store) Import(
 		if applyErr != nil {
 			return applyErr
 		}
-		if err := importInboxJournal(ctx, tx, data.InboxJournal); err != nil {
-			return err
-		}
-		// Rebuild sequences from imported data per FR-7.8.x, in this
-		// transaction: a failure rolls the import back (MTIX-95.31.27).
-		return rebuildSequencesTx(ctx, tx)
+		return s.finishImportTx(ctx, tx, data.InboxJournal)
 	})
 	if err != nil {
 		return nil, err
@@ -195,6 +190,20 @@ func (s *Store) Import(
 	result.FTSRebuilt = true
 
 	return &result, nil
+}
+
+// finishImportTx restores recovered history before publishing the sequence counters
+// and decision projection from the final journal in the same transaction.
+func (s *Store) finishImportTx(ctx context.Context, tx *sql.Tx, journal *InboxJournal) error {
+	if err := importInboxJournal(ctx, tx, journal); err != nil {
+		return err
+	}
+	// Rebuild sequences from imported data per FR-7.8.x, in this
+	// transaction: a failure rolls the import back (MTIX-95.31.27).
+	if err := rebuildSequencesTx(ctx, tx); err != nil {
+		return err
+	}
+	return s.finishDecisionRewrite(ctx, tx)
 }
 
 // clearAllTables deletes all data from tables in FK-safe order.

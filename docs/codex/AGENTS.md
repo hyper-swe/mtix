@@ -123,6 +123,8 @@ unlist the host registry is not readable by an older mtix (forward-only: do not
 roll back the binary after using it). A repeat unlist of the same path reports
 not found and is safe to ignore.
 
+After a journal rewind, each checkout rebuilds the decision index from surviving events. To recover addressed decisions, use a database snapshot or an export containing the inbox journal. A board-only export carries no decision events.
+
 Plain `mtix doctor` preserves operator-local files, including stale attach shims
 and records. Use `mtix doctor --fix` for registered shim and glue repairs;
 other commands retain automatic attach refresh.

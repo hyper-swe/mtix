@@ -378,6 +378,8 @@ The file relay carries sync events through a shared directory (a mounted folder,
 
 ## Sync recovery (operator tasks — recognize, don't force)
 
+After a journal rewind, each checkout rebuilds the decision index from surviving events. To recover addressed decisions, use a database snapshot or an export containing the inbox journal. A board-only export carries no decision events.
+
 These are **operator/admin** actions, not part of the normal agent loop. Recognize them so you *surface* the situations that need them instead of working around them:
 
 - After the shared hub is **restored from a backup**, the operator restores the dump, runs `mtix sync init` as the table owner (a dump holds no trigger functions; init recreates every mtix function and trigger), checks that the `hub-triggers` check of `mtix sync doctor` passes, then runs `mtix sync mark-restored` (a restore-runbook step). It opens the window in which a re-granted number can be detected as a genuine collision rather than silently renumbered. `mtix sync backup` dumps every hub table, connects with the same TLS settings as sync, and never overwrites an existing file.

@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Fixed (MTIX-219.69):** The default `mtix decisions list` counts the unacknowledged closures of every decision you may answer, not only of those addressed to you. Filters you give still apply.
 - **Fixed (MTIX-219.56):** `mtix decisions show` and `show --json` keep the pinned outcome after a later refusal. `decisions list --state` rejects unknown or incorrectly capitalized states.
 
 - **Added: `mtix decisions`, one place in the terminal to see and answer decisions (MTIX-219.9, ADR-008).** The group has `list`, `show`, `answer`, `raise`, `outcome`, `withdraw`, `ack-closed`, `ack-attention`, `set-aside` and `reindex`, each with `--json`. An answer counts as a person's only at a terminal with no agent-session marker, after a `[y/N]` prompt that repeats the question and the asker; `--yes` sends an agent answer and works only when the decision is `answerable_by: any`. `show` accepts a unique prefix of the short id, and an ambiguous one lists up to five candidates; `answer` needs the full short id or the full event id. Stored text is printed without control, escape and bidirectional characters in text output. Not in this release: the `--legacy` listing and bulk `ack-closed --before`.

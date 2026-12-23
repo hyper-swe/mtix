@@ -84,18 +84,27 @@ func parseSince(s string, now time.Time) (time.Time, error) {
 	return t, nil
 }
 
-// fetchDecisions follows every page of one filter.
+// fetchDecisions collects every page of one filter.
 func (r *decisionRun) fetchDecisions(ctx context.Context, f service.DecisionFilter) ([]service.DecisionView, error) {
 	var all []service.DecisionView
+	err := r.eachDecisionPage(ctx, f, func(views []service.DecisionView) { all = append(all, views...) })
+	if err != nil {
+		return nil, err
+	}
+	return all, nil
+}
+
+// eachDecisionPage follows every page of one filter and hands each to visit.
+func (r *decisionRun) eachDecisionPage(ctx context.Context, f service.DecisionFilter, visit func([]service.DecisionView)) error {
 	f.Limit = r.pageSize
 	for {
 		page, err := r.svc.List(ctx, r.viewer(), f)
 		if err != nil {
-			return nil, fmt.Errorf("list decisions: %w", err)
+			return fmt.Errorf("list decisions: %w", err)
 		}
-		all = append(all, page.Views...)
+		visit(page.Views)
 		if page.Next == "" {
-			return all, nil
+			return nil
 		}
 		f.Cursor = page.Next
 	}
@@ -119,6 +128,11 @@ func (r *decisionRun) list(ctx context.Context, o decisionListOpts) error {
 	if o.count {
 		return r.emit(map[string]int{"count": len(shown)}, func(w io.Writer) { fmt.Fprintln(w, len(shown)) })
 	}
+	if o.to == "" && !o.all && !o.closedUnacked {
+		if foot.ClosedUnacked, err = r.countClosedUnacked(ctx, f, o.key); err != nil {
+			return err
+		}
+	}
 	cards := make([]decisionCardJSON, 0, len(shown))
 	for _, v := range shown {
 		cards = append(cards, cardJSON(v))
@@ -127,6 +141,27 @@ func (r *decisionRun) list(ctx context.Context, o decisionListOpts) error {
 	doc := decisionListJSON{Schema: "mtix.decision-list/1", Items: cards, NextCursor: "", Now: now, Viewer: r.viewerJSON(),
 		Legacy: []any{}, Count: len(cards), Open: foot.Open, ClosedUnacked: foot.ClosedUnacked, SetAside: foot.SetAside}
 	return r.emit(doc, func(w io.Writer) { listText(w, shown, r.env.now(), foot) })
+}
+
+// countClosedUnacked counts the closures the viewer has not acknowledged,
+// whoever they are addressed to: a listed answerer is told of them too. The
+// other filters of f and the key still apply. It reads page by page and keeps
+// no card (MTIX-219.69).
+func (r *decisionRun) countClosedUnacked(ctx context.Context, f service.DecisionFilter, key string) (int, error) {
+	f.Addressee = ""
+	count := 0
+	err := r.eachDecisionPage(ctx, f, func(views []service.DecisionView) {
+		for i := range views {
+			v := views[i]
+			if matchesDecisionKey(v, key) && v.Flags != nil && v.Flags.ClosedWithoutYourAnswer {
+				count++
+			}
+		}
+	})
+	if err != nil {
+		return 0, err
+	}
+	return count, nil
 }
 
 // decisionViewerJSON identifies the viewer whose flags appear on the cards.
@@ -168,7 +203,7 @@ func selectDecisions(views []service.DecisionView, o decisionListOpts, now time.
 	var shown []service.DecisionView
 	for i := range views {
 		v := views[i]
-		if o.key != "" && (v.Request == nil || v.Request.Key != o.key) {
+		if !matchesDecisionKey(v, o.key) {
 			continue
 		}
 		aside := v.Flags != nil && v.Flags.SetAside
@@ -188,6 +223,11 @@ func selectDecisions(views []service.DecisionView, o decisionListOpts, now time.
 	}
 	slices.SortStableFunc(shown, func(a, b service.DecisionView) int { return compareDecisions(a, b, now) })
 	return shown, foot
+}
+
+// matchesDecisionKey applies --key; an empty key matches every card.
+func matchesDecisionKey(v service.DecisionView, key string) bool {
+	return key == "" || (v.Request != nil && v.Request.Key == key)
 }
 
 func keepDecision(v service.DecisionView, o decisionListOpts, aside, unacked bool) bool {

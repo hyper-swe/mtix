@@ -305,6 +305,13 @@ func TestWriter_SelfCheckAgainstADurableCursor(t *testing.T) {
 // record in a file shares one key epoch.
 func TestWriter_EpochBumpsOpenAFreshSegment(t *testing.T) {
 	dir := t.TempDir()
+	// The first case leaves a segment of key epoch 2 behind, so every
+	// configuration here can read the other epoch.
+	rotated := func() segment.WriterConfig {
+		cfg := writerConfig(dir)
+		cfg.KeyFor = func(uint16) ([]byte, error) { return testKey, nil }
+		return cfg
+	}
 	w, err := segment.NewWriter(writerConfig(dir))
 	require.NoError(t, err)
 	for _, p := range []string{"one", "two"} {
@@ -314,7 +321,7 @@ func TestWriter_EpochBumpsOpenAFreshSegment(t *testing.T) {
 	require.NoError(t, w.Close())
 
 	t.Run("a key epoch bump rotates and continues the sequence", func(t *testing.T) {
-		cfg := writerConfig(dir)
+		cfg := rotated()
 		cfg.KeyEpoch = 2
 		w, err := segment.NewWriter(cfg)
 		require.NoError(t, err)
@@ -324,7 +331,7 @@ func TestWriter_EpochBumpsOpenAFreshSegment(t *testing.T) {
 	})
 
 	t.Run("a publisher epoch bump needs a declared base", func(t *testing.T) {
-		cfg := writerConfig(dir)
+		cfg := rotated()
 		cfg.PubEpoch = 2
 		_, err := segment.NewWriter(cfg)
 		require.Error(t, err)
@@ -332,7 +339,7 @@ func TestWriter_EpochBumpsOpenAFreshSegment(t *testing.T) {
 	})
 
 	t.Run("a publisher epoch bump restarts at the declared base", func(t *testing.T) {
-		cfg := writerConfig(dir)
+		cfg := rotated()
 		cfg.PubEpoch = 2
 		cfg.NextRS = 1
 		w, err := segment.NewWriter(cfg)

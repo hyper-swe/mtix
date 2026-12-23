@@ -90,9 +90,9 @@ func (w *Writer) recordsFrom(cfg WriterConfig, rs uint64) ([]Record, error) {
 	var out []Record
 	for i := len(segs) - 1; i >= 0; i-- {
 		last := i == len(segs)-1
-		res, err := ScanFile(segs[i].Path, ScanOptions{
-			Sealed: !last, TolerateTornTail: !last, Key: cfg.Key, ExpectPeerID: cfg.PeerID,
-		})
+		opts := cfg.ScanOptions()
+		opts.Sealed, opts.TolerateTornTail = !last, !last
+		res, err := ScanFile(segs[i].Path, opts)
 		if last && errors.Is(err, ErrIncomplete) && crashedHeader(segs[i].Path) {
 			// A kill during segment creation left a newest file with an
 			// incomplete header (MTIX-64.13). It holds no record and

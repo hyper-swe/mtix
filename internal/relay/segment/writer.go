@@ -40,6 +40,12 @@ type WriterConfig struct {
 	// valid key from a wrong one by the frame alone.
 	KeyEpoch uint16
 
+	// KeyFor returns the key of an epoch other than KeyEpoch, for reading
+	// this peer's own segments from before a key rotation. Nil means only
+	// Key is held: a segment of another epoch is then refused, never read
+	// with the wrong key (MTIX-64.26).
+	KeyFor func(epoch uint16) ([]byte, error)
+
 	// PubEpoch is the publisher restore epoch (§5.7). A change from
 	// what the medium holds requires NextRS: the new epoch restarts
 	// relay sequences at a base the operator declares.
@@ -200,10 +206,7 @@ func (w *Writer) tailOf(cfg WriterConfig, segs []File, allowShort bool) (tailSta
 	}
 
 	newest := segs[len(segs)-1]
-	res, err := ScanFile(newest.Path, ScanOptions{
-		Key:          cfg.Key,
-		ExpectPeerID: cfg.PeerID,
-	})
+	res, err := ScanFile(newest.Path, cfg.ScanOptions())
 	if allowShort && err != nil && errors.Is(err, ErrIncomplete) && crashedHeader(newest.Path) {
 		tail, prevErr := w.tailOf(cfg, segs[:len(segs)-1], false)
 		if prevErr != nil {
@@ -211,6 +214,9 @@ func (w *Writer) tailOf(cfg WriterConfig, segs []File, allowShort bool) (tailSta
 		}
 		tail.open, tail.replace, tail.segmentNo = false, true, newest.No
 		return tail, nil
+	}
+	if startsNewPubEpochWithoutOldKey(cfg, err) {
+		return tailState{segmentNo: newest.No + 1, nextRS: cfg.NextRS}, nil
 	}
 	if err != nil {
 		// A header this peer cannot read leaves no safe continuation

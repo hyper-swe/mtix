@@ -59,39 +59,57 @@ func (p *Publisher) RepublishFrom(ctx context.Context, fromRS uint64) (int, erro
 // sits. Refusing when it cannot be found is deliberate — a guessed
 // floor either re-sends nothing useful or re-sends the whole history.
 func (p *Publisher) journalFloorForRS(ctx context.Context, fromRS uint64) (int64, error) {
-	segs, _, err := segment.ListSegments(p.cfg.SegmentsDir)
+	payload, err := p.ownPayloadAtRS(fromRS)
 	if err != nil {
 		return 0, err
 	}
+	var e struct {
+		EventID string `json:"event_id"`
+	}
+	if decodeErr := json.Unmarshal(payload, &e); decodeErr != nil || e.EventID == "" {
+		return 0, fmt.Errorf("republish: the record at rs %d carries no event id", fromRS)
+	}
+	seqs, err := p.cfg.Journal.LookupRelayJournalSeqs(ctx, []string{e.EventID})
+	if err != nil {
+		return 0, err
+	}
+	seq, ok := seqs[e.EventID]
+	if !ok {
+		return 0, fmt.Errorf("republish: the event published at rs %d is no longer in the journal", fromRS)
+	}
+	return seq - 1, nil
+}
+
+// ownPayloadAtRS returns the payload of the first record at fromRS in
+// this peer's own segments. A segment that cannot be read does not stop
+// the search; its reason is reported only when no other segment has the
+// record.
+func (p *Publisher) ownPayloadAtRS(fromRS uint64) ([]byte, error) {
+	segs, _, err := segment.ListSegments(p.cfg.SegmentsDir)
+	if err != nil {
+		return nil, err
+	}
+	var unread error // the first segment the search could not read
 	for i, file := range segs {
-		res, scanErr := segment.ScanFile(file.Path, segment.ScanOptions{
-			Sealed:       i < len(segs)-1,
-			Key:          p.cfg.Key,
-			ExpectPeerID: p.cfg.PeerID,
-		})
+		opts := p.writerConfig().ScanOptions()
+		opts.Sealed = i < len(segs)-1
+		res, scanErr := segment.ScanFile(file.Path, opts)
 		if scanErr != nil {
+			if unread == nil {
+				unread = fmt.Errorf("segment %s: %w", file.Name, scanErr)
+			}
 			continue
 		}
 		for _, rec := range res.Records {
-			if rec.RS != fromRS {
-				continue
+			if rec.RS == fromRS {
+				return rec.Payload, nil
 			}
-			var e struct {
-				EventID string `json:"event_id"`
-			}
-			if err := json.Unmarshal(rec.Payload, &e); err != nil || e.EventID == "" {
-				return 0, fmt.Errorf("republish: the record at rs %d carries no event id", fromRS)
-			}
-			seqs, err := p.cfg.Journal.LookupRelayJournalSeqs(ctx, []string{e.EventID})
-			if err != nil {
-				return 0, err
-			}
-			seq, ok := seqs[e.EventID]
-			if !ok {
-				return 0, fmt.Errorf("republish: the event published at rs %d is no longer in the journal", fromRS)
-			}
-			return seq - 1, nil
 		}
 	}
-	return 0, fmt.Errorf("republish: no record at rs %d in this peer's segments", fromRS)
+	if unread != nil {
+		// The record may be in the segment that was skipped, so its reason
+		// (a missing old key, or damage) is the operator's next step.
+		return nil, fmt.Errorf("republish: no record at rs %d in this peer's readable segments: %w", fromRS, unread)
+	}
+	return nil, fmt.Errorf("republish: no record at rs %d in this peer's segments", fromRS)
 }

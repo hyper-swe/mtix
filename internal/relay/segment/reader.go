@@ -37,6 +37,12 @@ type ScanOptions struct {
 	// Key is the fleet MAC key, nil in unauthenticated mode.
 	Key []byte
 
+	// KeyFor, when set, returns the key for the key epoch the segment's
+	// header names, and Key is not used. A stream that crosses a key
+	// rotation needs it (MTIX-64.26). It selects authenticated mode, so a
+	// segment without the authenticated flag is refused.
+	KeyFor func(epoch uint16) ([]byte, error)
+
 	// TolerateTornTail applies the active-segment tail rule to a
 	// sealed segment, yielding its clean prefix and Truncated instead
 	// of a corruption verdict.
@@ -129,13 +135,17 @@ func NewScanner(r io.Reader, opts ScanOptions) (*Scanner, error) {
 		return nil, fmt.Errorf("%w: segment names peer %q, expected %q",
 			ErrPeerIDConflict, h.PeerID, opts.ExpectPeerID)
 	}
-	if err := checkAuthMode(h, opts.Key); err != nil {
+	key, err := opts.keyOf(h)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkAuthMode(h, key); err != nil {
 		return nil, err
 	}
 	return &Scanner{
 		r:         r,
 		header:    h,
-		key:       opts.Key,
+		key:       key,
 		sealed:    opts.Sealed,
 		tolerate:  opts.TolerateTornTail,
 		buf:       make([]byte, RecordHeaderSize),

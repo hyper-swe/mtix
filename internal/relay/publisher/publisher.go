@@ -103,6 +103,11 @@ type Config struct {
 	Unauthenticated bool
 	KeyEpoch        uint16
 
+	// KeyFor returns the key of an epoch before KeyEpoch, so this peer can
+	// read its own segments from before a key rotation (MTIX-64.26). Nil
+	// means only Key is held, and a segment of another epoch is refused.
+	KeyFor func(epoch uint16) ([]byte, error)
+
 	// MaxSegmentBytes is the rotation threshold; zero takes the default.
 	MaxSegmentBytes int64
 
@@ -242,18 +247,10 @@ func (p *Publisher) publish(ctx context.Context) (int, error) {
 	}
 
 	adopted := &adoption{}
-	w, err := segment.NewWriter(segment.WriterConfig{
-		Dir:             p.cfg.SegmentsDir,
-		PeerID:          p.cfg.PeerID,
-		Key:             p.cfg.Key,
-		Unauthenticated: p.cfg.Unauthenticated,
-		KeyEpoch:        p.cfg.KeyEpoch,
-		PubEpoch:        pos.PubEpoch,
-		NextRS:          pos.NextRS,
-		MaxSegmentBytes: p.cfg.MaxSegmentBytes,
-		AdoptAhead:      adopted.verifier(ctx, p.cfg.Journal, pos.Seq),
-		BatchLimit:      p.cfg.BatchLimit,
-	})
+	wcfg := p.writerConfig()
+	wcfg.PubEpoch, wcfg.NextRS = pos.PubEpoch, pos.NextRS
+	wcfg.AdoptAhead = adopted.verifier(ctx, p.cfg.Journal, pos.Seq)
+	w, err := segment.NewWriter(wcfg)
 	if err != nil {
 		return 0, fmt.Errorf("open relay segment writer: %w", err)
 	}
@@ -281,6 +278,23 @@ func (p *Publisher) publish(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	return p.appendRows(ctx, rows, w)
+}
+
+// writerConfig is the part of the segment writer's configuration that does
+// not depend on the cursor. Every read of this peer's own segments takes its
+// scan options from it, so the writer, the tail check and republish all
+// select keys by the same rule.
+func (p *Publisher) writerConfig() segment.WriterConfig {
+	return segment.WriterConfig{
+		Dir:             p.cfg.SegmentsDir,
+		PeerID:          p.cfg.PeerID,
+		Key:             p.cfg.Key,
+		Unauthenticated: p.cfg.Unauthenticated,
+		KeyEpoch:        p.cfg.KeyEpoch,
+		KeyFor:          p.cfg.KeyFor,
+		MaxSegmentBytes: p.cfg.MaxSegmentBytes,
+		BatchLimit:      p.cfg.BatchLimit,
+	}
 }
 
 // appendRows frames each row and advances the cursor behind the batch.
@@ -463,7 +477,7 @@ func (p *Publisher) publishedTailIDs() ([]string, error) {
 	newest := segs[len(segs)-1]
 	// The newest segment is the active tail, so a torn frame at its end
 	// is an append in flight rather than damage.
-	opts := segment.ScanOptions{Key: p.cfg.Key, ExpectPeerID: p.cfg.PeerID}
+	opts := p.writerConfig().ScanOptions()
 	res, err := segment.ScanFile(newest.Path, opts)
 	if errors.Is(err, segment.ErrIncomplete) && crashedHeader(newest.Path) {
 		// A kill during segment creation left a header-only newest

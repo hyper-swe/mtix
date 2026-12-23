@@ -46,10 +46,13 @@ func rotatedStream(t *testing.T, keysDir string, oldKey, newKey []byte) (segDir 
 	// The rotation: a new epoch key is installed, and the publisher
 	// comes back under it.
 	require.NoError(t, keyring.Write(keysDir, 2, newKey))
+	ring, err := keyring.Load(keysDir)
+	require.NoError(t, err)
 	w2, err := segment.NewWriter(segment.WriterConfig{
-		Dir: segDir, PeerID: rotationPeerID, Key: newKey, KeyEpoch: 2, PubEpoch: 1,
+		Dir: segDir, PeerID: rotationPeerID, Key: newKey, KeyEpoch: 2, KeyFor: ring.For, PubEpoch: 1,
 	})
 	require.NoError(t, err)
+	require.Equal(t, uint64(len(published)+1), w2.NextRS(), "relay sequences continue across the rotation")
 	require.Greater(t, w2.SegmentNo(), uint64(1), "a key epoch change opens a fresh segment")
 	for i := 0; i < 3; i++ {
 		p := fmt.Sprintf(`{"event_id":"post-%d"}`, i)

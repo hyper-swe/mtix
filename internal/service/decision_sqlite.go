@@ -28,7 +28,13 @@ var _ DecisionStore = (*SQLiteDecisionStore)(nil)
 func mapSQLiteDecisionErr(err error) error {
 	switch {
 	case errors.Is(err, sqlite.ErrDecisionAmbiguous):
+		var amb *sqlite.DecisionAmbiguousError
+		if errors.As(err, &amb) {
+			return &AmbiguousDecisionError{ShortIDs: amb.ShortIDs}
+		}
 		return ErrDecisionAmbiguous
+	case errors.Is(err, sqlite.ErrDecisionFenceMoved):
+		return ErrDecisionFenceMoved
 	case errors.Is(err, model.ErrNotFound):
 		return fmt.Errorf("%w: %w", ErrDecisionNotFound, err)
 	}
@@ -47,13 +53,17 @@ func (a *SQLiteDecisionStore) LoadDecision(ctx context.Context, id string) (Deci
 	if err != nil {
 		return DecisionRecord{}, mapSQLiteDecisionErr(err)
 	}
-	rec := DecisionRecord{ID: id, LocalWrites: j.LocalWrites, FirstSeen: j.FirstSeen, DeleteSeen: j.DeleteSeen,
+	rec := DecisionRecord{requestBody: j.RequestBody, ID: id, NodeID: j.NodeID, LocalWrites: j.LocalWrites, FirstSeen: j.FirstSeen, DeleteSeen: j.DeleteSeen,
 		BaselineAt: j.BaselineAt, Rebuilding: j.Rebuilding, TicketMissing: j.TicketMissing}
 	for _, e := range j.Events {
 		d, derr := model.DecodeDecision(e.Decision, e.Author, false)
 		rec.Events = append(rec.Events, NewDecisionFoldEvent(model.SyncEvent{EventID: e.EventID, AuthorID: e.Author}, e.To, d, derr))
 	}
-	for _, d := range j.Deletes {
+	for _, e := range j.Scope { // MTIX-219.41
+		d, derr := model.DecodeDecision(e.Decision, e.Author, false)
+		rec.Scope = append(rec.Scope, NewDecisionFoldEvent(model.SyncEvent{EventID: e.EventID, AuthorID: e.Author}, e.To, d, derr))
+	}
+	for _, d := range append(j.Deletes, j.ScopeDeletes...) {
 		rec.Deletes = append(rec.Deletes, DecisionDelete{UID: d.UID, NodeID: d.NodeID, Path: d.Path, Cascade: d.Cascade})
 	}
 	for _, k := range j.Acks {
@@ -87,16 +97,35 @@ func (a *SQLiteDecisionStore) CountDecisionsRaised(ctx context.Context, asker st
 	return a.st.CountDecisionRequestsSince(ctx, asker, since)
 }
 
+// CatchUpDecisionIndex implements DecisionStore.
+func (a *SQLiteDecisionStore) CatchUpDecisionIndex(ctx context.Context) error {
+	return a.st.CatchUpDecisionIndex(ctx)
+}
+
 // RecordDecisionAck implements DecisionStore.
-func (a *SQLiteDecisionStore) RecordDecisionAck(ctx context.Context, id, by, kind string, at time.Time) error {
-	return a.st.RecordDecisionAck(ctx, id, by, kind, at)
+func (a *SQLiteDecisionStore) RecordDecisionAck(ctx context.Context, id, by, kind string, at time.Time, fence *DecisionFence) error {
+	return mapSQLiteDecisionErr(a.st.RecordDecisionAck(ctx, id, by, kind, at, sqliteFence(fence)))
+}
+
+// DecisionFenceToken implements DecisionStore.
+func (a *SQLiteDecisionStore) DecisionFenceToken(ctx context.Context) (DecisionFence, error) {
+	f, err := a.st.DecisionFenceToken(ctx)
+	return DecisionFence{Rowid: f.Rowid, JournalTail: f.JournalTail, Rebuilt: f.Rebuilt}, err
+}
+
+func sqliteFence(f *DecisionFence) *sqlite.DecisionFence {
+	if f == nil {
+		return nil
+	}
+	return &sqlite.DecisionFence{Rowid: f.Rowid, JournalTail: f.JournalTail, Rebuilt: f.Rebuilt, Authors: f.Authors, Watch: f.Watch}
 }
 
 // WriteDecision implements DecisionStore.
 func (a *SQLiteDecisionStore) WriteDecision(ctx context.Context, w DecisionWrite) (DecisionWriteResult, error) {
 	res, err := a.st.WriteDecisionComment(ctx, sqlite.DecisionCommentWrite{
 		TicketID: w.TicketID, Target: w.Target, Author: w.Author, To: w.To, Hop: w.Hop,
-		AckAgent: w.AckAgent, AckEvent: w.AckEvent,
+		CheckRequest: w.CheckRequest, AckAgent: w.AckAgent, AckEvent: w.AckEvent,
+		Fence: sqliteFence(w.Fence),
 		Build: func(b sqlite.DecisionCommentBuild) (sqlite.DecisionCommentBuilt, error) {
 			deletes := make([]DecisionDelete, 0, len(b.Deletes))
 			for _, d := range b.Deletes {

@@ -28,8 +28,9 @@ import (
 // reaching terminal sinks (MTIX-187.7.5).
 //
 // Sinks: fmt print/format/Errorf; cobra cmd.Print*/PrintErr*; log Print*,
-// Fatal*, Panic*; log/slog functions and logger methods; io.WriteString; and
-// Write/WriteString on any receiver (os.Stdout, os.Stderr, an io.Writer).
+// Fatal*, Panic*; log/slog functions and logger methods; io.WriteString;
+// Write/WriteString on any receiver (os.Stdout, os.Stderr, an io.Writer); and
+// the line, text, item and field methods of the decision card (cardWriter).
 //
 // Limits: this is a syntax guard, not whole-program taint analysis. It follows
 // local assignments, var declarations, range variables and tuple results
@@ -300,6 +301,8 @@ func terminalCallName(e ast.Expr) string {
 var (
 	terminalCobraSinks = map[string]bool{"Print": true, "Println": true, "Printf": true, "PrintErr": true, "PrintErrln": true, "PrintErrf": true}
 	terminalSlogSinks  = map[string]bool{"Debug": true, "Info": true, "Warn": true, "Error": true, "Log": true, "DebugContext": true, "InfoContext": true, "WarnContext": true, "ErrorContext": true, "LogAttrs": true}
+	// Methods of cardWriter (decisions_card.go) that print their arguments.
+	terminalCardSinks = map[string]bool{"line": true, "text": true, "item": true, "field": true}
 	// Hostile-text fields; matched as selectors and, case-insensitively, as
 	// identifiers (local variables and parameters named after the field).
 	terminalFields = []string{"EventID", "Title", "NodeID", "Reason", "Assignee", "UID", "HeldUID", "IncomingUID", "HubUID", "LocalUID"}
@@ -321,8 +324,8 @@ func terminalSink(e ast.Expr, imports terminalCtx) bool {
 	if id, named := s.X.(*ast.Ident); named && imports.pkgs[id.Name] != "" {
 		return terminalPackageSink(imports.pkgs[id.Name], name, imports.wide)
 	}
-	// Method call: cobra cmd.Print*, io.Writer/os.File Write*, logger methods.
-	return imports.wide && (terminalCobraSinks[name] || terminalSlogSinks[name] || name == "Write" || name == "WriteString")
+	// Method call: cobra cmd.Print*, io.Writer/os.File Write*, logger methods, the decision card.
+	return imports.wide && (terminalCobraSinks[name] || terminalSlogSinks[name] || terminalCardSinks[name] || name == "Write" || name == "WriteString")
 }
 
 // terminalPackageSink matches package-level functions by import path; only fmt
@@ -414,6 +417,11 @@ func TestTerminalGuard_ASTMatcher(t *testing.T) {
 	}
 	for _, sink := range []string{"Print", "Println", "Printf", "Fprint", "Fprintln", "Fprintf", "Sprint", "Sprintln", "Sprintf", "Errorf"} {
 		require.NotEmpty(t, terminalRawCalls(terminalSnippet(t, "output."+sink+"(e.EventID)")), sink)
+	}
+	// The decision card prints through its own methods (MTIX-219.38).
+	for _, call := range []string{"c.line(%s)", "c.text(\"  \", %s)", "c.item(%s)", "c.field(\"Ticket\", %s)"} {
+		require.NotEmpty(t, terminalRawCalls(terminalSnippet(t, fmt.Sprintf(call, "v.NodeID"))), call)
+		require.Empty(t, terminalRawCalls(terminalSnippet(t, fmt.Sprintf(call, "f.SafeLine(v.NodeID)"))), call)
 	}
 }
 

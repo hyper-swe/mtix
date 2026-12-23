@@ -23,6 +23,8 @@ type RaiseRequest struct {
 
 // AnswerRequest is the input of DecisionService.Answer.
 type AnswerRequest struct {
+	OnlyOpen                bool          `json:"-"` // local interactive walk only
+	Confirmed               *DecisionView // optional prompt snapshot, never part of the wire payload
 	Ref, Author, RequestKey string
 	Answer                  model.DecisionAnswer
 }
@@ -49,6 +51,8 @@ type loaded struct {
 	rec  DecisionRecord
 	req  *DecisionFoldEvent
 	card DecisionFoldCard
+	// fence is set by loadForWrite: the position its write checks (MTIX-219.46).
+	fence DecisionFence
 }
 
 func requireDecisionIdentity(author string) error {
@@ -59,7 +63,9 @@ func requireDecisionIdentity(author string) error {
 }
 
 func foldRecord(rec DecisionRecord) (*DecisionFoldEvent, DecisionFoldCard) {
-	cards := FoldDecisions(rec.Events, rec.Deletes)
+	// The fold sees the whole scope so cycles and same-key requests resolve as
+	// over the full journal (MTIX-219.41); only the request's card is returned.
+	cards := FoldDecisions(append(rec.Events[:len(rec.Events):len(rec.Events)], rec.Scope...), rec.Deletes)
 	for i := range rec.Events {
 		if rec.Events[i].ID == rec.ID {
 			return &rec.Events[i], cards[rec.ID]
@@ -78,6 +84,25 @@ func (s *DecisionService) loadByID(ctx context.Context, id string) (loaded, erro
 		return loaded{}, decisionFail(DecisionNotFound, "", "decision not found")
 	}
 	return loaded{rec: rec, req: req, card: card}, nil
+}
+
+// loadForWrite is load after catchUp, for answer, outcome, withdraw and acks.
+// The card carries the fence its write checks (MTIX-219.46): any decision
+// event by author, by the card's asker or on this card since the lookups makes
+// the write redo them. The asker is fenced because a re-ask that supersedes
+// the card is a new request by the asker, not an event on this card.
+func (s *DecisionService) loadForWrite(ctx context.Context, ref, author string) (loaded, error) {
+	fence, err := s.catchUp(ctx)
+	if err != nil {
+		return loaded{}, err
+	}
+	l, err := s.load(ctx, ref)
+	if err != nil {
+		return loaded{}, err
+	}
+	fence.Authors, fence.Watch = []string{author, l.asker()}, []string{l.rec.ID}
+	l.fence = fence
+	return l, nil
 }
 
 func (s *DecisionService) load(ctx context.Context, ref string) (loaded, error) {
@@ -157,11 +182,20 @@ func (s *DecisionService) write(ctx context.Context, l loaded, w DecisionWrite, 
 	w.At = s.cfg.Now()
 	w.Target = l.rec.ID
 	w.Hop = s.hop(w.To)
+	w.Fence = &l.fence
+	s.readyToWrite()
 	res, err := s.store.WriteDecision(ctx, w)
 	if err != nil {
 		return DecisionResult{}, mapDecisionStoreErr(err, kind)
 	}
-	return s.result(ctx, l.rec.ID, res)
+	result, err := s.result(ctx, l.rec.ID, res)
+	if err != nil && kind == "answer" {
+		// The store has already committed. Do not retry the write or map
+		// a subsequent read error to an answer refusal.
+		return DecisionResult{EventID: res.EventID, DecisionID: l.rec.ID,
+			Idempotent: res.Existing, CardUnavailable: true}, nil
+	}
+	return result, err
 }
 
 func (s *DecisionService) result(ctx context.Context, id string, res DecisionWriteResult) (DecisionResult, error) {

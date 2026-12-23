@@ -12,9 +12,10 @@ import (
 	"sync/atomic"
 )
 
-// Version 2 installs journal rewrite tracking. Rebuild version 1 projections
+// Version 2 added journal rewrite tracking. Version 3 also installs its triggers
+// in stores that an earlier build left without them. Rebuild older projections
 // once since changes made before those triggers existed left no witness.
-const decisionProjectorVersion = 2
+const decisionProjectorVersion = 3
 
 // DecisionTransports reports the live configuration, including transports
 // that have not delivered their first event yet.
@@ -132,15 +133,12 @@ func (s *Store) maintainDecisions(ctx context.Context, tx *sql.Tx, write func(*s
 func (s *Store) prepareDecisionWrite(ctx context.Context, tx *sql.Tx, work decisionWork) (sql.NullInt64, error) {
 	var start sql.NullInt64
 	var err error
-	if work == decisionInstall {
+	if work == decisionInstall || work == decisionRebuild {
+		// An older store can lack the rewrite triggers. Every statement keeps what
+		// exists, so a present identity row keeps its version until the rebuild.
+		// The identity row may have been invalidated; this restores it.
 		if _, err = tx.ExecContext(ctx, decisionDDL); err != nil {
 			return start, fmt.Errorf("create decision tables: %w", err)
-		}
-	}
-	if work == decisionRebuild {
-		// The identity row may have been invalidated; the rebuild restores it.
-		if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO decision_index_meta(id, projector_version, watermark_rowid) VALUES (1, 0, 0)`); err != nil {
-			return start, fmt.Errorf("restore decision index identity: %w", err)
 		}
 	}
 	// A successful nonempty scan may establish the local-only baseline.

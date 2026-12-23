@@ -35,6 +35,7 @@ type snapshotNativeRows interface {
 }
 type snapshotConnector struct {
 	path       string
+	barrierSQL string
 	afterClose func() error
 	once       sync.Once
 	wrap       func(snapshotNativeConn) snapshotNativeConn
@@ -70,7 +71,11 @@ type snapshotConn struct {
 
 func (c *snapshotConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
 	rows, err := c.snapshotNativeConn.QueryContext(ctx, query, args)
-	if err != nil || query != exportNodeSelectSQL+" ORDER BY id" {
+	barrier := c.connector.barrierSQL
+	if barrier == "" {
+		barrier = exportNodeSelectSQL + " ORDER BY id"
+	}
+	if err != nil || query != barrier {
 		return rows, err
 	}
 	forwarded, ok := rows.(snapshotNativeRows)

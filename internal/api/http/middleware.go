@@ -108,6 +108,13 @@ func CSRFMiddleware() gin.HandlerFunc {
 // included.
 func CORSMiddleware(bind, port string) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		// The decisions routes own their Origin rule (ADR-008 section 6.3, MTIX-219.18):
+		// a consumer front end sends its own non-loopback origin, and the cookie
+		// route needs the exact own origin. No CORS header is ever sent for them.
+		if isDecisionsPath(c.Request.URL.Path) {
+			c.Next()
+			return
+		}
 		origin := c.Request.Header.Get("Origin")
 		if !allowedOrigin(origin, bind, port) {
 			c.AbortWithStatusJSON(http.StatusForbidden, ErrorResponse{Error: ErrorDetail{

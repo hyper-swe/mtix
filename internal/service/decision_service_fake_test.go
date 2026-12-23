@@ -24,11 +24,15 @@ type fakeAck struct {
 // fakeDecisionStore is an in-memory DecisionStore: it numbers events like
 // UUIDv7 ids, decodes what the service built and keeps what it was asked.
 type fakeDecisionStore struct {
-	events  []DecisionFoldEvent
-	writes  []DecisionWrite
-	acks    []fakeAck
-	deleted bool
-	seq     int
+	// fenceAlwaysMoves makes every write refuse with ErrDecisionFenceMoved;
+	// writeCalls counts write attempts (MTIX-219.46).
+	fenceAlwaysMoves bool
+	writeCalls       int
+	events           []DecisionFoldEvent
+	writes           []DecisionWrite
+	acks             []fakeAck
+	deleted          bool
+	seq              int
 	// ms is the UUIDv7 millisecond of the next id (0 = default); override
 	// forces the next id (for non-v7 ids).
 	ms       int64
@@ -131,6 +135,10 @@ func (f *fakeDecisionStore) ListDecisionIDs(_ context.Context, flt DecisionFilte
 }
 
 func (f *fakeDecisionStore) WriteDecision(_ context.Context, w DecisionWrite) (DecisionWriteResult, error) {
+	f.writeCalls++
+	if f.fenceAlwaysMoves {
+		return DecisionWriteResult{}, ErrDecisionFenceMoved
+	}
 	id := f.nextID()
 	ticket := model.DecisionTicket{UID: "uid-" + w.TicketID, Ancestors: []string{}, Paths: []string{w.TicketID}, PathMatch: []bool{true}}
 	build := DecisionBuild{Ticket: ticket, EventID: id}
@@ -154,6 +162,12 @@ func (f *fakeDecisionStore) WriteDecision(_ context.Context, w DecisionWrite) (D
 	return DecisionWriteResult{EventID: id}, nil
 }
 
+func (f *fakeDecisionStore) CatchUpDecisionIndex(context.Context) error { return nil }
+
+func (f *fakeDecisionStore) DecisionFenceToken(context.Context) (DecisionFence, error) {
+	return DecisionFence{}, nil
+}
+
 func (f *fakeDecisionStore) CountDecisionsRaised(_ context.Context, asker string, _ time.Time) (n int, _ error) {
 	for _, e := range f.events {
 		if e.Payload.Kind == "request" && e.Author == asker {
@@ -163,7 +177,11 @@ func (f *fakeDecisionStore) CountDecisionsRaised(_ context.Context, asker string
 	return n, nil
 }
 
-func (f *fakeDecisionStore) RecordDecisionAck(_ context.Context, id, by, kind string, at time.Time) error {
+func (f *fakeDecisionStore) RecordDecisionAck(_ context.Context, id, by, kind string, at time.Time, _ *DecisionFence) error {
+	f.writeCalls++
+	if f.fenceAlwaysMoves {
+		return ErrDecisionFenceMoved
+	}
 	f.acks = append(f.acks, fakeAck{id, by, kind, at})
 	return nil
 }

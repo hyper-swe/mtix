@@ -1019,8 +1019,278 @@ paths:
         "200":
           description: Verification results
 
+  # ── Decisions (ADR-008 section 9.2, mtix.decision/1) ────────
+  /api/v1/decisions:
+    get:
+      operationId: listDecisions
+      summary: List decision cards
+      description: |
+        Strong ETag over the body minus `now`; send If-None-Match for 304.
+        Presentation flags and `viewer` are present only with a session or front-end token.
+        Cache-Control: no-store. No CORS headers are sent.
+        Loopback listen address and peer only, also with a bearer token (NOT_LOOPBACK).
+        `legacy` is always empty and `synced_at` always absent for now.
+      tags: [Decisions]
+      parameters:
+        - {name: to, in: query, schema: {type: string}}
+        - {name: state, in: query, schema: {type: string, enum: [open, conflicted, answered, applied, withdrawn, superseded, invalid]}, description: Any other value gives 400 INVALID_INPUT}
+        - {name: key, in: query, schema: {type: string}, description: Exact request key}
+        - {name: category, in: query, schema: {type: string}, description: Free text chosen by the asker; an unknown one gives an empty page}
+        - {name: since, in: query, schema: {type: string, format: date-time}}
+        - {name: cursor, in: query, schema: {type: string}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 0, maximum: 200}}
+        - $ref: "#/components/parameters/ifNoneMatch"
+      responses:
+        "200":
+          description: One page of cards, newest first
+          headers:
+            ETag: {schema: {type: string}}
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DecisionList"
+        "304": {description: Not modified}
+        "400": {$ref: "#/components/responses/DecisionError"}
+        "403": {$ref: "#/components/responses/DecisionError"}
+        "429": {$ref: "#/components/responses/DecisionError"}
+        "503": {$ref: "#/components/responses/DecisionError"}
+    post:
+      operationId: raiseDecision
+      summary: Raise a decision (asker route, never through a front-end token)
+      description: |
+        Loopback listen address and peer only (NOT_LOOPBACK).
+        Off in `mtix serve` until MTIX-219.19, like every other change route here (503 DECISIONS_UNAVAILABLE).
+      tags: [Decisions]
+      parameters:
+        - $ref: "#/components/parameters/csrfHeader"
+        - $ref: "#/components/parameters/decisionAgentId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [ticket_id, to, request_key, request]
+              properties:
+                ticket_id: {type: string}
+                to: {type: string}
+                request_key: {type: string}
+                requires_outcome: {type: boolean}
+                request: {type: object, description: "decision-wire-v1 request"}
+      responses:
+        "200": {$ref: "#/components/responses/DecisionWrite"}
+        "201": {$ref: "#/components/responses/DecisionWrite"}
+        "400": {$ref: "#/components/responses/DecisionError"}
+        "403": {$ref: "#/components/responses/DecisionError"}
+        "404": {$ref: "#/components/responses/DecisionError"}
+        "409": {$ref: "#/components/responses/DecisionError"}
+        "429": {$ref: "#/components/responses/DecisionError"}
+        "503": {$ref: "#/components/responses/DecisionError"}
+  /api/v1/decisions/{id}:
+    get:
+      operationId: showDecision
+      summary: Show one decision card
+      description: 409 is AMBIGUOUS_ID (use a longer id) or TICKET_DELETED.
+      tags: [Decisions]
+      parameters:
+        - $ref: "#/components/parameters/decisionId"
+        - $ref: "#/components/parameters/ifNoneMatch"
+      responses:
+        "200":
+          description: The card
+          headers:
+            ETag: {schema: {type: string}}
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DecisionCard"
+        "304": {description: Not modified}
+        "403": {$ref: "#/components/responses/DecisionError"}
+        "404": {$ref: "#/components/responses/DecisionError"}
+        "409": {$ref: "#/components/responses/DecisionError"}
+        "429": {$ref: "#/components/responses/DecisionError"}
+        "503": {$ref: "#/components/responses/DecisionError"}
+  /api/v1/decisions/{id}/answers:
+    post:
+      operationId: answerDecision
+      summary: Answer a decision (cookie route or front-end route)
+      description: |
+        Cookie route: needs the session cookie, the X-Mtix-Session secret and an exact
+        non-empty own Origin. Front-end route: X-Mtix-Frontend-Token, the registered origin
+        and X-Mtix-Attestation. Author is the bound id; decider and channel come from the route.
+        If the answer was saved but the card could not be read, a 500 INTERNAL_ERROR
+        includes saved: true, id and event_id. Retry with the same request key.
+      tags: [Decisions]
+      parameters:
+        - $ref: "#/components/parameters/decisionId"
+        - $ref: "#/components/parameters/csrfHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [request_key]
+              properties:
+                option: {type: string}
+                note: {type: string}
+                input_value: {type: string}
+                request_key: {type: string}
+                opened_links: {type: array, items: {type: string}, description: Urls of the card links opened}
+      responses:
+        "200": {$ref: "#/components/responses/DecisionWrite"}
+        "201": {$ref: "#/components/responses/DecisionWrite"}
+        "400": {$ref: "#/components/responses/DecisionError"}
+        "401": {$ref: "#/components/responses/DecisionError"}
+        "403": {$ref: "#/components/responses/DecisionError"}
+        "404": {$ref: "#/components/responses/DecisionError"}
+        "409": {$ref: "#/components/responses/DecisionError"}
+        "422": {$ref: "#/components/responses/DecisionError"}
+        "429": {$ref: "#/components/responses/DecisionError"}
+        "500": {$ref: "#/components/responses/DecisionError"}
+        "503": {$ref: "#/components/responses/DecisionError"}
+  /api/v1/decisions/{id}/outcomes:
+    post:
+      operationId: outcomeDecision
+      summary: Record the outcome of an answer (asker route)
+      tags: [Decisions]
+      parameters:
+        - $ref: "#/components/parameters/decisionId"
+        - $ref: "#/components/parameters/csrfHeader"
+        - $ref: "#/components/parameters/decisionAgentId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [answer, result, request_key]
+              properties:
+                answer: {type: string}
+                result: {type: string, enum: [applied, refused]}
+                request_key: {type: string}
+                seen_answers: {type: array, items: {type: string}}
+                receipt: {type: object}
+                refusal: {type: object}
+                resolve_conflict: {type: string}
+      responses:
+        "200": {$ref: "#/components/responses/DecisionWrite"}
+        "201": {$ref: "#/components/responses/DecisionWrite"}
+        "400": {$ref: "#/components/responses/DecisionError"}
+        "403": {$ref: "#/components/responses/DecisionError"}
+        "404": {$ref: "#/components/responses/DecisionError"}
+        "409": {$ref: "#/components/responses/DecisionError"}
+        "422": {$ref: "#/components/responses/DecisionError"}
+        "429": {$ref: "#/components/responses/DecisionError"}
+        "503": {$ref: "#/components/responses/DecisionError"}
+  /api/v1/decisions/{id}/withdraw:
+    post:
+      operationId: withdrawDecision
+      summary: Withdraw a decision (asker route)
+      tags: [Decisions]
+      parameters:
+        - $ref: "#/components/parameters/decisionId"
+        - $ref: "#/components/parameters/csrfHeader"
+        - $ref: "#/components/parameters/decisionAgentId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [request_key]
+              properties:
+                request_key: {type: string}
+                reason_code: {type: string}
+                reason: {type: string}
+                elsewhere: {type: object}
+      responses:
+        "200": {$ref: "#/components/responses/DecisionWrite"}
+        "201": {$ref: "#/components/responses/DecisionWrite"}
+        "400": {$ref: "#/components/responses/DecisionError"}
+        "403": {$ref: "#/components/responses/DecisionError"}
+        "404": {$ref: "#/components/responses/DecisionError"}
+        "409": {$ref: "#/components/responses/DecisionError"}
+        "422": {$ref: "#/components/responses/DecisionError"}
+        "429": {$ref: "#/components/responses/DecisionError"}
+        "503": {$ref: "#/components/responses/DecisionError"}
+  /api/v1/decisions/{id}/ack-closed:
+    post:
+      operationId: ackClosedDecision
+      summary: Acknowledge a closed card (cookie route, local only)
+      tags: [Decisions]
+      parameters:
+        - $ref: "#/components/parameters/decisionId"
+        - $ref: "#/components/parameters/csrfHeader"
+      responses:
+        "200": {description: Acknowledged}
+        "400": {$ref: "#/components/responses/DecisionError"}
+        "401": {$ref: "#/components/responses/DecisionError"}
+        "403": {$ref: "#/components/responses/DecisionError"}
+        "404": {$ref: "#/components/responses/DecisionError"}
+        "409": {$ref: "#/components/responses/DecisionError"}
+        "429": {$ref: "#/components/responses/DecisionError"}
+        "503": {$ref: "#/components/responses/DecisionError"}
+  /api/v1/decisions/{id}/ack-attention:
+    post:
+      operationId: ackAttentionDecision
+      summary: Acknowledge a needs-attention card (cookie route, local only)
+      tags: [Decisions]
+      parameters:
+        - $ref: "#/components/parameters/decisionId"
+        - $ref: "#/components/parameters/csrfHeader"
+      responses:
+        "200": {description: Acknowledged}
+        "400": {$ref: "#/components/responses/DecisionError"}
+        "401": {$ref: "#/components/responses/DecisionError"}
+        "403": {$ref: "#/components/responses/DecisionError"}
+        "404": {$ref: "#/components/responses/DecisionError"}
+        "409": {$ref: "#/components/responses/DecisionError"}
+        "429": {$ref: "#/components/responses/DecisionError"}
+        "503": {$ref: "#/components/responses/DecisionError"}
+  /api/v1/decisions/{id}/set-aside:
+    post:
+      operationId: setAsideDecision
+      summary: Set a card aside (cookie route, local only)
+      tags: [Decisions]
+      parameters:
+        - $ref: "#/components/parameters/decisionId"
+        - $ref: "#/components/parameters/csrfHeader"
+      responses:
+        "200": {description: Acknowledged}
+        "400": {$ref: "#/components/responses/DecisionError"}
+        "401": {$ref: "#/components/responses/DecisionError"}
+        "403": {$ref: "#/components/responses/DecisionError"}
+        "404": {$ref: "#/components/responses/DecisionError"}
+        "409": {$ref: "#/components/responses/DecisionError"}
+        "429": {$ref: "#/components/responses/DecisionError"}
+        "503": {$ref: "#/components/responses/DecisionError"}
+
 components:
   parameters:
+    decisionId:
+      name: id
+      in: path
+      required: true
+      schema: {type: string}
+      description: Request event id, unique prefix (8+ chars) or short id d-xxxxxxxx
+    decisionAgentId:
+      name: X-Agent-ID
+      in: header
+      required: false
+      schema: {type: string}
+      description: |
+        Author of a raise, outcome or withdrawal sent without a web session; with a session its bound id is the author.
+        Declared, not proven. Missing, empty or `cli` gives 403 IDENTITY_REQUIRED; for an outcome or withdrawal it must be the asker (403 NOT_ASKER).
+    ifNoneMatch:
+      name: If-None-Match
+      in: header
+      required: false
+      schema: {type: string}
     nodeId:
       name: id
       in: path
@@ -1326,7 +1596,83 @@ components:
         done_children:
           type: integer
 
+    DecisionList:
+      type: object
+      required: [items, next_cursor, now, legacy]
+      properties:
+        items: {type: array, items: {$ref: "#/components/schemas/DecisionCard"}}
+        next_cursor: {type: string}
+        now: {type: string, format: date-time}
+        synced_at: {type: string, format: date-time}
+        viewer:
+          type: object
+          required: [id, kind, channel]
+          properties: {id: {type: string}, kind: {type: string}, channel: {type: string}}
+        legacy:
+          type: array
+          items:
+            type: object
+            properties: {node_id: {type: string}, author: {type: string}, at: {type: string, format: date-time}, text: {type: string}, reply_hint: {type: string}}
+    DecisionCard:
+      type: object
+      description: mtix.decision/1 (docs/schemas/decision-resource-v1.json) plus answers[] (ADR-008 14.1)
+      required: [schema, id, short_id, state, flags, view_flags, node_id, asker, to, raised_at, now, timeline, answers]
+      properties:
+        schema: {type: string, const: mtix.decision/1}
+        id: {type: string}
+        short_id: {type: string}
+        state: {type: string, enum: [open, conflicted, answered, applied, withdrawn, superseded, invalid]}
+        flags: {type: array, items: {type: string}}
+        view_flags: {type: array, items: {type: string}}
+        node_id: {type: string}
+        question: {type: string}
+        now: {type: string, format: date-time}
+        outcome:
+          type: [object, "null"]
+          description: On an applied card the first applied outcome of the pinned answer (effective_answer) or of a repeat of it, never the outcome of another answer (null when no applied outcome belongs to it); its answer member can be the id of the repeat. Otherwise the latest outcome, or null. Outcomes that are redacted or cannot be read are skipped. The timeline lists all of them.
+        superseded_by:
+          type: array
+          items: {type: string}
+          description: Only a link to the later requests of the same asker that name this one; state alone decides whether the card is superseded. It can be filled while state is not superseded, when the replacing request's own ticket was deleted, when this card is invalid, when this card is already applied or withdrawn, or when the two requests replace each other (flag key_conflict).
+        answers:
+          type: array
+          items:
+            type: object
+            properties:
+              id: {type: string}
+              option: {type: [string, "null"]}
+              input_value: {type: [string, "null"]}
+              note: {type: string}
+              decider: {type: object}
+              channel: {type: string}
+              at: {type: string, format: date-time}
+              status: {type: string, enum: [pinned, agreeing, conflicting, refused]}
+        timeline: {type: array, items: {type: object}}
+    DecisionWriteResult:
+      type: object
+      properties: {id: {type: string}, event_id: {type: string}, state: {type: string}, idempotent: {type: boolean}}
+    DecisionErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties: {code: {type: string}, message: {type: string}, fix: {type: string}}
+
   responses:
+    DecisionError:
+      description: Decision error with a stable ADR-008 code (NOT_FOUND, NOT_LOOPBACK, ORIGIN_MISMATCH, SESSION_REQUIRED, ...). 503 is DECISIONS_UNAVAILABLE (the server does not offer the route) or BUSY (with Retry-After; send the request again). 429 is RATE_LIMITED, on any route when the server has a request limit, and on a raise also for the asker's raise limit
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/DecisionErrorResponse"
+    DecisionWrite:
+      description: 201 new event, 200 idempotent repeat
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/DecisionWriteResult"
     BadRequest:
       description: Invalid input
       content:

@@ -13,6 +13,7 @@ A complete guide to using mtix for hierarchical task management.
 ## Table of Contents
 
 - [Health checks](#health-checks)
+- [Decisions](#decisions)
 
 1. [Getting Started](#getting-started)
 2. [Project Initialization](#project-initialization)
@@ -132,6 +133,31 @@ To upgrade deliberately, run `mtix sync` and, when it reports no pending import,
 To keep the older schema, write to the board only with the mtix version that
 wrote it. When the file declares a NEWER schema than this binary writes, the
 fix says to upgrade mtix instead. The check never writes the file, including with `--fix`.
+
+On a board that holds decisions, doctor adds two read-only rows (ADR-008
+section 3.5). `decisions.deleted-ticket` warns for every decision whose ticket
+was deleted: such a card is `invalid` on every replica, including the asker's,
+and a later answer, outcome or withdraw is refused with `TICKET_DELETED`. A
+local `mtix undelete` does not revive it. The fix is to re-raise the decision on
+a live ticket, or to ask the sync owner to suppress the quarantined event.
+`decisions.ticket-uncertain` warns for an open card whose ticket has no live
+row here while no synced delete matches it (a missed match), and for a card
+closed by a display-path match whose ticket is live here (a possible false
+positive after a renumber or a reused id). The fix depends on the card's
+`reason`. For a missed match (`ticket_gone_locally_predicate_false`) the asker
+raises the decision again on another live ticket, with the same decision key
+(`--key`) if the card has one: the new card then replaces the old one. Or set
+the card aside with `mtix decisions set-aside <id>`; doctor keeps listing it. A
+withdraw is refused there, because the ticket has no live row. For a path match
+(`matched_by_path_ticket_live`) the asker raises the decision again on the same
+ticket, on this board, with a new request key (`--request-key`, fresh by
+default); the closed card cannot be withdrawn or set aside, and stays listed
+here. When both kinds are listed, the row prints both fixes, each after its
+reason. With
+`--json` each row lists the cards in its `data.decisions` array (`id`,
+`short_id`, `ticket` as the path at raise, `state`, and `reason` for the
+uncertain row). A 0.5.x or 0.6.0 `mtix delete --cascade` records no cascade,
+so cards on the children it deleted stay open on every replica.
 
 Setup completion (`setup.done`, MTIX-112.19.2) remains a FUTURE registration.
 Do not infer that setup is current from the absence of that row.
@@ -1096,7 +1122,8 @@ The guarantee covers the journal of one store (`.mtix/data/mtix.db`). Its exact 
 - **Per store.** The journal and the acknowledgements live in one store. An event reaches another checkout only through sync. Acknowledgements are not synced: a new checkout made with `mtix sync clone` lists every addressed event as unacknowledged, including events the first checkout already acknowledged. Delivery is at least once, so handle inbox work idempotently. Carrying acknowledgements to a new checkout is planned work (MTIX-112.17.16).
 - **Export, import and recover.** `mtix export > private-export.json` carries addressed comments and recipient acknowledgement coverage by default; stderr reports the event count. Treat this file as private and never commit it. Merge or replace import restores that mail by event identity (replace requires the typed ticket count at a terminal when the store holds tickets), without replaying hooks or queueing it for push; importing the same file twice adds no mail and never undoes local acknowledgements. Automatic `.mtix/tasks.json` stays journal-free, as does explicit export redirected to that path (including links to it). For a temporary file later moved to the mirror, or a pipe such as `tee`, explicitly use `--board-only`. A fresh store imported only from that mirror has no inbox journal. `mtix recover` salvages readable mail from the database; `mtix recover --from-export private-export.json` also fills journal gaps from an explicit export while retaining `.mtix/tasks.json` as the board source. Its report identifies detected missing or unreadable journal data and gives counts where known; keep the source database when recovery is incomplete. Inbox salvage checks each rowid seek against a full point read and combines it with readable sequential-scan rows, continuing after a bad column. Recovery skips zero-byte and one-byte databases before any SQLite open; it does not salvage the WAL alone. The WAL may hold the only copy of committed records. Store-opening commands refuse an empty, one-byte or missing database beside a nonempty WAL, even when open-time integrity checks are bypassed. Use `mtix recover`; SQLite treats such a file as empty and deletes its WAL when it opens it, which is why it is skipped. To restore into this project, move the database and its `-wal` and `-shm` together out of the project (or move the entire `data/` directory); a copy leaves the refused files in place, so restoring here stays refused, and a copy is enough only for restoring into a fresh project. Never move only the database. Mirror and supplied private-export fallback remains incomplete. A changed or unverifiable database size after salvage also makes completeness unproven and discards acknowledgment coverage. Before opening the database, recovery verifies the WAL header, frame salts, frame boundaries and rolling checksums. An unverifiable WAL tail, even a stale tail left by normal reuse, makes recovery partial: committed records (including tickets and mail) may be missing, the lost count is unknown, and already-read mail may return unread. Keep the database and its `-wal` file together. It also runs a read-only `PRAGMA integrity_check`, with a five-second deadline observed between rows and at most 20 reported problems; a long first step can exceed the deadline. Damage, duplicate identities, conflicting copies, disagreement between reads, or an unfinished check makes the report incomplete, with loss unknown where it cannot be counted. Acknowledgement coverage is retained only when the integrity check finishes successfully and no part of inbox recovery is incomplete. Any detected damage, unavailable or unfinished check, or other incomplete result discards all recovered acknowledgement coverage, including coverage supplied by a private export. Every recovered event is then exported as unread; the report gives that count. A damaged store, or a store too large or slow for the five-second check, can therefore deliver already-read mail again: repeated wakes are preferable to hidden unread mail. An unfinished five-second check does not prove the store is damaged: acknowledgement coverage could not be proven. If the store opens, use `mtix export` to preserve readable acknowledgement coverage instead of salvage. A complete report means these checks found no damage. A `-wal` file that is absent, emptied, or shortened exactly on a frame boundary (including a header-only log) cannot be distinguished from a shorter healthy log; committed records may be missing even under a complete report. A bit flip in body text inside `sync_events.payload` or a value in `agent_inbox_cursor.cursor` can still leave a structurally valid store and pass the check; without a checksum for those fields, recovery cannot detect the changed text or a raised cursor that hides unread mail. On stores last written by 0.5.4 or earlier that lack `idx_sync_events_comment_addressee`, a change to the recipient `$.to` in `sync_events.payload` can also pass the check, redirect mail or apply another recipient’s cursor; recovery opens read-only and does not add the missing index. Keep independent private exports. It probes past damaged ranges, with at most 10,000 failed rowid probes. An unreadable upper bound or an exhausted probe budget produces an explicitly incomplete report naming the limit and rowid reached; lost records are reported as unknown or an upper bound in positions, never as an exact record count. Keep the source database and any private export. Recovery adds `.mtix/recovered-*.json` to the existing project `.gitignore` before writing; if it cannot protect the file, it writes no recovered export. Hook-created deliveries, dispatch state and host identities are not transported. With `history.export` off, a 0.5.4 reader can import the board but ignores the journal and drops it on rewrite, so use this version to move or recover mail. Cumulative acknowledgements become per-event coverage without an invented acknowledgement time; no source watermark can hide unrelated destination mail.
 - **`mtix import --mode replace`.** On a store that never synced, a replace removes the events of every ticket the file lacks. It asks for the ticket count, typed at a terminal, and lists the number of unacknowledged inbox events first; that number is the most the replace can remove. A store that has synced refuses a replace that would drop a task its sync log holds; a replace that keeps every task proceeds and removes no event. When a replace does remove events, the acknowledgement and delivery rows for event numbers above the newest surviving event are removed in the same step, and any agent cursor above that event is lowered to it (cursors are lowered, not removed; an agent whose cursor is already at or below it keeps it), so mail addressed afterwards shows as unread. The same transaction removes hook dispatch ledger rows above the surviving journal tail and lowers a hook scan cursor above it (to zero for an empty journal); surviving hook dispatch state is retained. A hook pass already in progress checks event identity before claiming, recording inbox deliveries and finalizing. Before advancing its scan, it also checks whether replace lowered the cursor it read; a pass that missed reused events stops there, and otherwise advances only through events whose identities still match. Recovery of a missing event only removes an existing expired claim; it cannot recreate one at a reused number. Hook crash recovery remains at least once. A merge import never removes events.
-- **Decision history.** Each checkout indexes structured decision comments using the author recorded in the sync event envelope. Decision and deletion events receive a local first-seen time. An empty checkout waits to establish its history baseline until its first completed hub catch-up, clone, its first empty relay-only drain, or its first nonempty local-only scan. Rebuilding the index preserves that baseline and local acknowledgements. A discard or replace-import drop rebuilds it from the surviving journal. Restoring a database snapshot validates the index on writable open. A private export or salvage file can restore the addressed decision comments it contains. A board-only export carries no decision history.
+- **Decision history.** Each checkout indexes structured decision comments using the author recorded in the sync event envelope. Decision and deletion events receive a local first-seen time. An empty checkout waits to establish its history baseline until its first completed hub catch-up, clone, its first empty relay-only drain, or its first nonempty local-only scan. Rebuilding the index preserves that baseline and local acknowledgements. A discard or replace-import drop rebuilds it from the surviving journal. Restoring a database snapshot checks the index on writable open; the first write rebuilds it if needed. A private export or salvage file can restore the addressed decision comments it contains. A board-only export carries no decision history. After an upgrade from 0.5.x, a board has no decision index until this build's first write: until then decision lists, key lookups and counts read as empty (not an error), so decisions synced in before that write are not listed yet, and `decisions show` of one id reports not found. Any sync apply or edit builds the index from the journal. A raise, answer, outcome, withdraw or acknowledgement first brings the index up to date with the journal (it builds the index, or indexes journal rows not yet indexed), so its key, rate-limit and card checks see every decision already in the journal.
+- **Board changes during a decision write.** A raise, answer, outcome, withdraw or acknowledgement checks the request key, the current request, the raise rate and the card before it writes. If another mtix process on the same board writes a decision by the same author or by the card's asker (a re-ask that supersedes the card), or writes to the same card, between those checks and the write, the write is not made: the command redoes its checks and writes again, so the result is what running the two commands one after the other gives (a replay, a supersede, `RATE_LIMITED`, or the card's new state). Such a decision synced in from another checkout at that moment (by the same author or the card's asker, or on the same card) also causes a redo. A ticket deletion anywhere on the board also forces a fresh check, even if it affects another ticket. After 3 attempts in a row the command stops with `BUSY` ("...: the board changed during all 3 write attempts", fix: retry the command); nothing was written, so retrying the same command is safe. `BUSY` is only ever this case; `CONFLICT` still means the card's state refuses the write.
 - **Wakes after replace.** Fresh addressed events at reused event numbers remain eligible for live wake. The same replace transaction removes wake claims above the surviving journal tail and lowers scan, registration and lease marks above it to that tail (zero for an empty journal). Lower marks and surviving claims stay unchanged, along with registration epochs, pending holds, ownership of a running lease and budget usage already recorded. A scan snapshot cannot claim a different event under a reused number or move a wake mark for an event removed by replace. A wake attempt claimed before replace may finish; wake crash retries remain at least once. Discarding local sync history performs the same wake reconciliation against the empty journal. Returned-mail budget accounting has a separate limitation: reused event numbers can still be treated as already returned (MTIX-112.2.2.1.1).
 
 - **Automatic wakes on a first fill.** A clean first pull or relay ingest starts with an empty journal and completes its shared floor initialization. Existing automatic scanner and pi wake marks move to the populated journal tail alongside the hook-dispatch floor. A clone starting empty records its first-fill progress and initializes these floors in each committed batch, including clone-origin quarantine retries. An interrupted first clone can resume without waking on cloned history, for agents registered before the clone or after the interruption, while no other journal writes interrupt that clone stream. **Every addressed event up to the initialized tail is bootstrap history for automatic wakes, including mail no checkout has seen.** Hub mail sent while that first clone is interrupted is also treated as history when the clone resumes, even after a long pause; it gets no automatic wake. The mail remains unread in the inbox; initializing the floors spends no wake budget. Addressed mail appended after that floor remains eligible for an automatic wake. A local write or another journal change between clone batches ends this first-fill treatment: automatic wake progress then stays unchanged through the remaining batches, preserving pending fresh mail. Completion of any `mtix sync clone`, including a plain clone or `--resume`, advances the hook-dispatch floor toward the journal tail, clamped below outstanding hook claims. Every event covered by that floor gets no hook delivery, including local mail written before completion. The mail stays in the inbox: the floor does not acknowledge it. After clone or ordinary pull completes the first fill, a later clone resume preserves automatic wake progress and keeps newer hub mail eligible, even if the completion or a repeat resume pulls no events. The explicit session-hook waiter keeps its unread-backlog behavior and may wake on any unread mail, including this history.
@@ -1109,6 +1136,104 @@ The guarantee covers the journal of one store (`.mtix/data/mtix.db`). Its exact 
 To audit what was addressed to an agent and when it was acknowledged, run `mtix inbox --agent <agent-id> --history` (add `--json` for machine output). It lists every event ever addressed to the agent, oldest first, as `unacked`, `acked at <time>`, or `acked through a watermark (time not kept)`: `mtix inbox ack --through` removes the per-event acknowledgement rows at or below the watermark, so those events keep no individual time. History is read-only: it acknowledges nothing, moves no cursor, skips automatic board import and makes no hub contact. It cannot be combined with `--wait`, `--format`, `--count` or `--all`.
 
 For a raw read-only query, the same facts are in `sync_events` (`op_type = 'comment'` and `json_extract(payload, '$.to') = '<agent-id>'`), `inbox_deliveries`, `agent_inbox_ack` (`acked_at`) and `agent_inbox_cursor`; prefer the command.
+
+## Decisions
+
+A decision is a question an agent asks a person (or another agent) and waits on. It is a comment on a ticket, so it syncs like any other and lands in the addressee's inbox. Ids look like `d-7f3a91c2` (`d-` and the first 8 hex characters of the SHA-256 of the request event id). `mtix decisions` gives one place to see and answer them.
+
+```
+mtix decisions list                    # open decisions addressed to you
+mtix decisions show d-7f3a91c2         # one card: question, options, answers, outcome
+mtix decisions answer d-7f3a91c2 --option approve
+```
+
+`mtix decisions list --state` accepts only the listed lowercase states. On an applied card, `show` and `show --json` give the first applied outcome for the pinned answer, even after a later refusal. Without a pin they show the latest valid outcome from the asker.
+
+On an answered card, `mtix decisions show` prints each note and input value under its answer. For free text, the note is the answer.
+
+  ```text
+  ANSWERS
+    - go by reviewer (user, cli-tty, declared) [valid]  answer id a1
+       Note:
+       > Ready
+       Input value:
+       > June
+  ```
+
+
+Use `mtix decisions history` to see answered, applied, withdrawn, superseded and invalid cards addressed to you. The newest request comes first, with equal times ordered by event id ascending. Filter with `--state`, `--key`, `--category`, `--since` or `--closed-unacked`. Use `--all` for all addressees or `--to <id>` for one. `--json` returns the list envelope.
+
+At a terminal, `mtix decisions list` walks the open cards in display order. `mtix decisions show <id>` reviews just that card. Choose a number or option id (`id:q` for an option named `q`), supply any requested value (`-` omits an optional value) or required note, and confirm only links you opened. For a question without options, type your answer. Check the question, choice and identity, then type `y` or `yes` and press Return to send. Return alone or `s` skips; `q` or end of input stops. Cards you cannot answer and cards answered elsewhere count as skipped. The last line counts answers and skips. The recorded author is your resolved identity, with kind `user` and channel `cli-tty`. Pipes, redirected prompts, agent sessions, `--json`, `--count` and `history` never start this review.
+
+Identity is `--as <id>`, else `MTIX_AUTHOR_ID`, else the `author_id` config key. Every subcommand takes `--json`; stored text is printed exactly in JSON and with control, escape and bidirectional characters stripped in text output.
+
+### Listing and showing
+
+`list` shows open, answered and conflicted decisions addressed to you, conflicted and overdue first, then oldest. `--all` drops the addressee filter, `--to <id>` names another addressee, `--state`, `--key`, `--category` and `--since <24h|RFC 3339>` filter further, `--closed-unacked` shows decisions that closed without your answer and that you have not acknowledged, and `--count` prints only the number. Set-aside decisions are hidden and counted in the footer. `list --json` is `{items, next_cursor, now, synced_at, viewer, legacy}`; `legacy` is empty in this release and `synced_at` is null because the list reads the local store.
+
+`show` accepts the short id, a unique prefix of it, or the full event id. An ambiguous prefix is an error that lists the candidates. `show --json` is the `mtix.decision/1` card, including `answers` (id, option, input value, note, decider, channel, time and status `pinned`, `agreeing`, `conflicting` or `refused`), `flags`, `view_flags` and the timeline.
+
+Without `--json`, `show` prints a card for a person: a header block, then the sections QUESTION, CONTEXT, OPTIONS, LINKS, FLAGS, ANSWERS, OUTCOME, WITHDRAWN and RECOMMENDATION, each only when it has content (QUESTION always prints, and OPTIONS unless the request cannot be read). An option block has its number and label, its id, what happens if it is chosen, and whether it takes an input value or needs a note. When piped, an open card ends with a terminal hint; other cards name their state.
+
+```text
+DECISION d-7f3a91c2
+
+  Status    OPEN
+  Asked by  agent-a (agent, declared)
+  Asked     2026-12-09T13:45:00Z (2h15m ago)
+  Answer by founder (user answer required)
+  Ticket    MTIX-188
+  Deadline  2026-12-10T09:00:00Z (in 17h0m)
+
+QUESTION
+  Drop the legacy relay format in 0.7.0?
+
+OPTIONS (2)
+
+  1. Remove the reader
+     id: drop
+     If chosen: Old relays stop syncing
+
+  2. Keep the reader
+     ** RECOMMENDED **
+     id: keep
+     If chosen: One more release of dual code
+
+RECOMMENDATION
+  Option 2, Keep the reader. Two boards still use it
+
+Answer at a terminal: mtix decisions show d-7f3a91c2
+```
+
+Text wraps to the terminal, at least 40 and at most 120 columns, or to 80 columns when output is not a terminal. In context and option descriptions, the card converts tabs to spaces and trims leading blank lines and trailing whitespace. It keeps internal blank lines and spaces between words except at a line break. Lines that fit keep their indentation. On wrapped lines the card reduces indentation only when needed to leave 10 columns for text. Links, words made of narrow characters and words joined by nonbreaking spaces stay together even if they exceed the width. Long text in wide scripts such as Hangul can wrap between characters. An aligned table in the context must fit the width, or its columns are lost. Color is used only on a terminal, and not when `NO_COLOR` is set (to any value) or `TERM` is `dumb`. On Windows the card has no color in this release. Nothing is cut, so a card over about 40 lines scrolls off one screen: when you raise a decision, give a brief context and one-sentence option descriptions.
+
+### Answering
+
+`answer` needs the full short id or full event id (a prefix is refused). Only the addressee or a listed answerer may answer, never the asker. With stdin, stdout and stderr on terminals and no agent-session marker you are asked `Send answer as <you> (user, cli-tty, declared)? [y/N]`; the prompt repeats the short id, the question and the asker, then shows the option, input value, note and opened links. Type `y` or `yes` and press Return. If the request has changed, review it again. That is a person's answer and records declared evidence: ancestor process names, the terminal session id and the markers that were unset. Anywhere else the answer is refused with a stable error code: no flag turns a non-terminal answer into a person's answer. `--yes` sends an agent answer without a prompt and works only when the decision is `answerable_by: any`. Options: `--option`, `--input-value`, `--note`, `--opened-link <n>` and `--request-key`. Repeating the same answer is idempotent. Reusing your answer request key on this card returns the first result even when the values differ. Text output identifies the stored answer. Use a new key for a new answer; while the card is answered a different answer from you gets `CONFLICT`.
+
+With `--json`, a refusal leaves stdout empty and writes a cleaned error to stderr with exit code 1 (3 for disk full, 4 for database corruption).
+
+### Raising
+
+```
+mtix decisions raise MTIX-188 --to founder \
+  --question "Drop the legacy relay format in 0.7.0?" \
+  --option drop="Remove the reader|Old relays stop syncing" \
+  --option keep="Keep the reader|One more release of dual code" \
+  --recommend keep --reason "two boards still use it"
+```
+
+`--option id="label|consequence"` repeats; a trailing `!` on the id makes a note required. `--input id=type[:required]` gives an option an input. Also `--link`, `--link-required`, `--link-open`, `--context`, `--context-file`, `--deadline`, `--answerable-by user|any`, `--answerer`, `--key` (raising again with the same key replaces the earlier card; an identical card is a no-op), `--category`, `--source k=v`. `--requires-outcome=false` warns: no outcome is expected, so the card never reaches `applied`.
+
+### Reporting the outcome, withdrawing and acknowledging
+
+Only the asker writes `outcome` and `withdraw`. `outcome <id> --applied` (optionally `--answer`, `--resolve-conflict <answer-id>` and `--receipt-ledger/-run/-seq/-hash/-kind/-at`) or `--refused --text "why" [--code c] [--seen id]`. `withdraw <id> --reason-code <code> [--reason text]`; `--answered-elsewhere` also needs `--elsewhere-channel` and `--elsewhere-decider user|agent`. `ack-closed <id>`, `ack-attention <id>` and `set-aside <id>` record a local, presentation-only acknowledgement for your identity; they never change a decision and never sync. `reindex` rebuilds the local decision index from the journal.
+
+### Known limits
+
+- A receipt `--receipt-seq 0` is dropped from the wire because the field is omitted when zero (tracked as MTIX-219.33).
+- `--legacy` listing and bulk `ack-closed --before` are not part of this release.
+- The decisions config keys (answer identity, raise rate limit, link policy, refusal limit) are not yet registered; their defaults apply.
 
 ## Search and Queries
 
@@ -1972,6 +2097,27 @@ To reach the server from another machine, bind to the address that clients use a
 ## REST API
 
 The REST API is available at `/api/v1/` when the server is running. All mutation endpoints require the `X-Requested-With: mtix` header for CSRF protection.
+
+### Decision Endpoints
+
+`/api/v1/decisions` lists and shows the decisions of this board (ADR-008 section 9.2, resource `mtix.decision/1`). It is read only for now: the change routes exist, but every one answers `503` with code `DECISIONS_UNAVAILABLE`.
+
+| Route | State | Notes |
+|---|---|---|
+| `GET /api/v1/decisions?to=&state=&key=&category=&since=&cursor=&limit=` | works | Envelope `{items, next_cursor, now, synced_at, viewer, legacy}`, newest first, 50 cards a page (at most 200) |
+| `GET /api/v1/decisions/{id}` | works | One card, with `answers[]`. The id is the request's event id, a unique prefix of at least 8 characters, or the short id `d-xxxxxxxx` |
+| `POST /api/v1/decisions`, `/{id}/answers`, `/{id}/outcomes`, `/{id}/withdraw`, `/{id}/ack-closed`, `/{id}/ack-attention`, `/{id}/set-aside` | off | `503 DECISIONS_UNAVAILABLE` until web sessions land (MTIX-219.19) |
+
+- **Local only.** Every decisions route, reads included, answers only when the server listens on a loopback address and the caller is on the same machine. Otherwise it answers `403` with code `NOT_LOOPBACK`, also when the request carries the right bearer token: that token is one secret shared by every client and travels over plain HTTP, so it does not say who is reading.
+- **Origin.** A request without an `Origin` header is accepted for list and show. An `Origin` that is present must be exactly the one this server listens on (`localhost`, `127.0.0.1` and `[::1]` count as the same host on the same port); anything else gets `403 ORIGIN_MISMATCH`. No decisions response carries a CORS header.
+- **Filters.** `state` is one of `open`, `answered`, `conflicted`, `applied`, `withdrawn`, `superseded` and `invalid`; any other value gets `400 INVALID_INPUT`. `category` is free text chosen by the asker, so an unknown one gets an empty page.
+- **Outcome.** An applied card shows the first applied outcome of the answer in `effective_answer` or of a repeat of that answer, and never the outcome of another answer: when no applied outcome belongs to that answer, `outcome` is `null`. The `answer` in the outcome can be the id of the repeat. Any other card shows the latest outcome, or `null`. An outcome that is redacted or cannot be read is skipped; the timeline still lists it.
+- **Superseded by.** `superseded_by` is only a link: it lists the later requests of the same asker that name this one. `state` alone decides whether the card is superseded. The list can be filled while `state` is not `superseded`: the replacing request's own ticket was deleted, this card is `invalid`, this card is already `applied` or `withdrawn`, or the two requests replace each other (flag `key_conflict`).
+- **Read consistency.** Each card shows the events, local facts and current ticket ID from one snapshot. Different cards on the same page may reflect different commits. A missing local ticket row does not erase the ID from the journal.
+- **Paging.** Pass `next_cursor` back as `cursor` with the same filters; it is empty on the last page. A cursor used with other filters gets `400 INVALID_INPUT`.
+- **ETag.** List and show return a strong `ETag`, the SHA-256 of the body without `now`. Send it as `If-None-Match` to get `304` when nothing changed. Responses are `no-store`, so keep the last body yourself.
+- **Not filled yet.** `legacy` is always `[]`, and `synced_at` is always absent. `viewer` and the `view_flags` of a card need a session, so `viewer` is absent and `view_flags` is `[]`.
+- **Errors** are `{"error": {code, message, fix}}`; `fix` is present only when there is one. A `503` with code `BUSY` carries `Retry-After`: send the same request again.
 
 ### Node Endpoints
 

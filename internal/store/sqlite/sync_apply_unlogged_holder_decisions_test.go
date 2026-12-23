@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/hyper-swe/mtix/internal/model"
+	"github.com/hyper-swe/mtix/internal/store/sqlite"
 )
 
 // TestApply_MoveAsideReaddressesLegacyDelete_RebuildsDecisionIndexInSameTx:
@@ -75,6 +76,6 @@ func projectorVersionGap(t *testing.T, fx *sqlSetup) int {
 	t.Helper()
 	var gap int
 	require.NoError(t, fx.raw.QueryRow(
-		`SELECT projector_version <> 2 FROM decision_index_meta WHERE id = 1`).Scan(&gap))
+		`SELECT projector_version <> ? FROM decision_index_meta WHERE id = 1`, sqlite.DecisionProjectorVersionForTest).Scan(&gap))
 	return gap
 }

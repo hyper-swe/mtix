@@ -113,19 +113,23 @@ func (s *Server) linkIndexes(c *gin.Context, ref viewerRef, urls []string) ([]in
 		return nil, err
 	}
 	var idx []int
+	seen := make(map[int]bool)
 	for _, u := range urls {
-		found := -1
+		found := false
 		if v.Request != nil {
 			for i, l := range v.Request.Links {
 				if l.URL == u {
-					found = i
+					found = true
+					if !seen[i] {
+						idx = append(idx, i)
+						seen[i] = true
+					}
 				}
 			}
 		}
-		if found < 0 {
+		if !found {
 			return nil, decisionBadBody("opened_links names a link the card does not carry")
 		}
-		idx = append(idx, found)
 	}
 	return idx, nil
 }

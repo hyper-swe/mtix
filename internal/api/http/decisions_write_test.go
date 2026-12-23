@@ -36,6 +36,10 @@ func TestDecisionRESTAnswer(t *testing.T) {
 	assert.Equal(t, "web", a.Answer.Channel)
 	assert.Equal(t, "user", a.Answer.Decider.Kind)
 	assert.Equal(t, []int{0}, a.Answer.OpenedLinks, "urls map to link indexes")
+	api.view.Request.Links = append(api.view.Request.Links, api.view.Request.Links[0])
+	w = do(s, decReq{method: http.MethodPost, path: path, body: body, origin: ownOrigin, principal: "cookie"})
+	require.Equal(t, http.StatusCreated, w.Code)
+	assert.Equal(t, []int{0, len(api.view.Request.Links) - 1}, api.answer.Answer.OpenedLinks)
 
 	api.result.Idempotent = true
 	w = do(s, decReq{method: http.MethodPost, path: path, body: body, origin: ownOrigin, principal: "cookie"})

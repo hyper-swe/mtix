@@ -87,7 +87,7 @@ func parseSince(s string, now time.Time) (time.Time, error) {
 // fetchDecisions follows every page of one filter.
 func (r *decisionRun) fetchDecisions(ctx context.Context, f service.DecisionFilter) ([]service.DecisionView, error) {
 	var all []service.DecisionView
-	f.Limit = 200
+	f.Limit = r.pageSize
 	for {
 		page, err := r.svc.List(ctx, r.viewer(), f)
 		if err != nil {

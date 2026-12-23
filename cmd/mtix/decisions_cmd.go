@@ -56,6 +56,9 @@ type decisionRun struct {
 	who  string // the acting identity: --as, else the author id
 	env  decisionEnv
 	json bool
+
+	// pageSize is the list page size; zero takes the service default.
+	pageSize int
 }
 
 func newDecisionRun(cmd *cobra.Command) (*decisionRun, error) {
@@ -71,7 +74,7 @@ func newDecisionRun(cmd *cobra.Command) (*decisionRun, error) {
 	if f := cmd.Flag("as"); f != nil && f.Value.String() != "" {
 		who = f.Value.String()
 	}
-	return &decisionRun{cmd: cmd, svc: svc, who: who, env: env, json: app.jsonOutput}, nil
+	return &decisionRun{cmd: cmd, svc: svc, who: who, env: env, json: app.jsonOutput, pageSize: 200}, nil
 }
 
 // viewer is the identity whose presentation flags are shown; the placeholder

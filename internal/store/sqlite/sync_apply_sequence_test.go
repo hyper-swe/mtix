@@ -235,6 +235,34 @@ func TestIdempotentApply_CreateNodeNumberAboveBound_CounterNotAdvanced(t *testin
 	}
 }
 
+func TestIdempotentApply_ParentlessChildSkipsOnlyOversizedComponent(t *testing.T) {
+	for _, tc := range []struct {
+		id, nextRoot string
+		counters     map[string]int
+	}{
+		{"PROJ-1.2147483648", "PROJ-2", map[string]int{"PROJ-1": 0}},
+		{"PROJ-4.2147483648", "PROJ-5", map[string]int{"PROJ-4": 0}},
+		{"PROJ-4.5.2147483648", "PROJ-5", map[string]int{"PROJ-4": 5, "PROJ-4.5": 0}},
+		{"PROJ-1.2147483648.7", "PROJ-2", map[string]int{"PROJ-1": 0, "PROJ-1.2147483648": 7}},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			s, raw := applyTestStore(t)
+			// Backfill omits a deleted parent but preserves the child's full ID.
+			e := makeApplyEvent(t, model.OpCreateNode, tc.id, "teammate", 10,
+				&model.CreateNodePayload{Title: "surviving child"})
+			e.ProjectPrefix = "PROJ"
+			require.NoError(t, applyOnce(t, s, e))
+			require.Equal(t, "surviving child", readNodeColumn(t, raw, tc.id, "title"))
+			for parent, want := range tc.counters {
+				require.Equal(t, want, sequenceCounter(t, raw, sequenceKey("PROJ", parent)), parent)
+			}
+			root, err := createLocally(t, s, "", "next root")
+			require.NoError(t, err)
+			require.Equal(t, tc.nextRoot, root)
+		})
+	}
+}
+
 // TestIdempotentApply_CreateNodeAtBound_NextCreateFailsClearly: a pulled
 // number equal to maxSequence advances the counter to it. The namespace
 // then has no number left, and the next allocation fails with an error

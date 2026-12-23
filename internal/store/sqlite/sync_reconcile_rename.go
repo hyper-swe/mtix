@@ -159,7 +159,10 @@ func (s *Store) recordRename(ctx context.Context, tx *sql.Tx, mapping map[string
 		s.noteRenames(tx, mapping)
 		var fnErr error
 		count, fnErr = fn()
-		return fnErr
+		if fnErr != nil {
+			return fnErr
+		}
+		return s.rebuildDecisions(ctx, tx)
 	})
 	return count, err
 }

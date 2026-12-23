@@ -107,7 +107,7 @@ func readVerifyID(body io.Reader) (string, error) {
 	if len(bytes.Trim(data, " \t\r\n")) == 0 { // the white space of JSON
 		return "", nil
 	}
-	if err = service.CheckVerifyJSON(data); err != nil {
+	if err := service.CheckVerifyJSON(data); err != nil {
 		return "", err
 	}
 	var req struct {
@@ -115,7 +115,7 @@ func readVerifyID(body io.Reader) (string, error) {
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
-	if err = decoder.Decode(&req); err != nil {
+	if err := decoder.Decode(&req); err != nil {
 		return "", err
 	}
 	return req.ID, nil

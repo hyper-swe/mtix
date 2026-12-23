@@ -60,12 +60,12 @@ func refuseRepeatedFields(decoder *json.Decoder) error {
 			}
 			seen[foldFieldName(name)] = true
 		}
-		if err = refuseRepeatedFields(decoder); err != nil {
+		if err := refuseRepeatedFields(decoder); err != nil {
 			return err
 		}
 	}
-	_, err = decoder.Token() // the closing bracket
-	return err
+	_, closeErr := decoder.Token() // the closing bracket
+	return closeErr
 }
 
 // foldFieldName gives all names the same text that encoding/json takes for one

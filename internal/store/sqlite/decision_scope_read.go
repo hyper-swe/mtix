@@ -71,8 +71,8 @@ func readDecisionScope(ctx context.Context, tx *sql.Tx, j *DecisionJournal) erro
 		var e DecisionJournalEvent
 		var payload string
 		var seen sql.NullString
-		if err := rows.Scan(&e.EventID, &e.Author, &payload, &seen); err != nil {
-			return fmt.Errorf("scan decision scope event: %w", err)
+		if scanErr := rows.Scan(&e.EventID, &e.Author, &payload, &seen); scanErr != nil {
+			return fmt.Errorf("scan decision scope event: %w", scanErr)
 		}
 		var body struct {
 			To       string          `json:"to"`
@@ -84,15 +84,15 @@ func readDecisionScope(ctx context.Context, tx *sql.Tx, j *DecisionJournal) erro
 		e.To, e.Decision = body.To, body.Decision
 		j.Scope = append(j.Scope, e)
 		if seen.Valid {
-			at, err := parseDecisionTime(seen.String)
-			if err != nil {
-				return fmt.Errorf("read scope first seen: %w", err)
+			at, parseErr := parseDecisionTime(seen.String)
+			if parseErr != nil {
+				return fmt.Errorf("read scope first seen: %w", parseErr)
 			}
 			j.FirstSeen[e.EventID] = at
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("read decision scope: %w", err)
+	if rowsErr := rows.Err(); rowsErr != nil {
+		return fmt.Errorf("read decision scope: %w", rowsErr)
 	}
 	j.ScopeDeletes, _, err = queryDecisionDeletes(ctx, tx, decisionScopeDeletesSQL, j.ID)
 	return err

@@ -8,7 +8,22 @@ import "slices"
 // Build the graph only from rule-1-valid requests. Higher priority terminal
 // states still have outgoing supersedes edges.
 func applySupersession(requests map[string]*DecisionFoldEvent, cards map[string]DecisionFoldCard, set decisionSet) {
-	edges, reverse := make(map[string][]string), make(map[string][]string)
+	edges, reverse := supersessionEdges(requests, cards, set)
+	markSuperseded(cards, edges, decisionComponents(edges, reverse))
+	for id, c := range cards {
+		if len(c.SupersededBy) > 1 {
+			slices.Sort(c.SupersededBy)
+			c.SupersededBy = slices.Compact(c.SupersededBy)
+			cards[id] = c
+		}
+	}
+	flagConcurrentRequests(requests, cards)
+}
+
+// supersessionEdges returns the valid supersedes edges, from the newer request
+// to the one it replaces, and the same edges reversed.
+func supersessionEdges(requests map[string]*DecisionFoldEvent, cards map[string]DecisionFoldCard, set decisionSet) (edges, reverse map[string][]string) {
+	edges, reverse = make(map[string][]string), make(map[string][]string)
 	for id, r := range requests {
 		if cards[id].State == DecisionInvalid {
 			continue
@@ -23,7 +38,12 @@ func applySupersession(requests map[string]*DecisionFoldEvent, cards map[string]
 			reverse[target] = append(reverse[target], id)
 		}
 	}
-	components := decisionComponents(edges, reverse)
+	return edges, reverse
+}
+
+// markSuperseded applies every edge to the card it replaces. An edge inside one
+// component is part of a cycle: a key conflict, not a replacement.
+func markSuperseded(cards map[string]DecisionFoldCard, edges map[string][]string, components map[string]string) {
 	for source, targets := range edges {
 		for _, target := range targets {
 			c := cards[target]
@@ -40,14 +60,6 @@ func applySupersession(requests map[string]*DecisionFoldEvent, cards map[string]
 			cards[target] = c
 		}
 	}
-	for id, c := range cards {
-		if len(c.SupersededBy) > 1 {
-			slices.Sort(c.SupersededBy)
-			c.SupersededBy = slices.Compact(c.SupersededBy)
-			cards[id] = c
-		}
-	}
-	flagConcurrentRequests(requests, cards)
 }
 
 func sameDecisionScope(a, b *DecisionFoldEvent) bool {

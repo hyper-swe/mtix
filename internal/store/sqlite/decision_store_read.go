@@ -186,10 +186,12 @@ func (s *Store) LoadDecisionJournal(ctx context.Context, id string) (j DecisionJ
 	if err := readDecisionDeletes(ctx, tx, &j); err != nil {
 		return j, err
 	}
-	if err := readDecisionScope(ctx, tx, &j); err != nil {
+	// The local facts come before the scope, which joins the same first-seen
+	// table: a damaged local table is then reported by its own name.
+	if err := readDecisionLocal(ctx, tx, &j); err != nil {
 		return j, err
 	}
-	if err := readDecisionLocal(ctx, tx, &j); err != nil {
+	if err := readDecisionScope(ctx, tx, &j); err != nil {
 		return j, err
 	}
 	if err := readDecisionTicket(ctx, tx, &j); err != nil {
@@ -236,17 +238,20 @@ func readDecisionEvents(ctx context.Context, tx *sql.Tx, j *DecisionJournal) err
 }
 
 // decisionChainIDs is the condition on decision_ticket_refs.decision_id for the
-// request (?1) and every request whose supersedes names it, so a superseder
-// invalidated by a deleted ticket reaches the fold (ADR-008 section 3.4 rules 1
-// and 4).
+// request (?1) and every request of its scope whose supersedes names it, so a
+// superseder invalidated by a deleted ticket reaches the fold (ADR-008 section
+// 3.4 rules 1 and 4). Rule 4 ignores a supersedes from another scope, so the
+// deletes of such a request say nothing about this one; starting from the scope
+// also keeps the query from parsing every request in the journal (pinned by
+// TestDecisionScopeQueries_UseIndexes).
 const decisionChainIDs = `(decision_id = ?1 OR decision_id IN
-	(SELECT de.decision_id FROM decision_events de JOIN sync_events x ON x.event_id = de.event_id
-	  WHERE de.kind = 'request' AND json_valid(x.payload)
+	(SELECT x.event_id FROM sync_events x
+	  WHERE x.event_id IN ` + decisionScopeIDs + ` AND json_valid(x.payload)
 	    AND EXISTS (SELECT 1 FROM json_each(x.payload, '$.decision.supersedes') j WHERE j.value = ?1)))`
 
 // readDecisionDeletes loads the journal deletes that can affect the request's
 // ticket chain (matched through decision_ticket_refs, by uid or by path), of
-// the request and of every request whose supersedes names it. The path is the
+// the request and of every request of its scope whose supersedes names it. The path is the
 // payload path when present and the envelope node id otherwise, as
 // heldTicketDeletes reads it (ADR-008 section 3.5), so a delete whose node id a
 // rename rewrote still matches.

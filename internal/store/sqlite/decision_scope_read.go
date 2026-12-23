@@ -44,7 +44,7 @@ const decisionDeletesMid = `)
 		          IN (SELECT ref_path FROM decision_ticket_refs WHERE `
 
 // decisionChainDeletesSQL reads the deletes of the request's chain (the
-// request and its direct superseders), unchanged from before MTIX-219.41.
+// request and its direct superseders of the same scope).
 const decisionChainDeletesSQL = decisionDeletesHead + decisionChainIDs + decisionDeletesMid + decisionChainIDs + `))`
 
 // decisionScopeDeletesSQL reads the deletes of the tickets of the scope's requests.

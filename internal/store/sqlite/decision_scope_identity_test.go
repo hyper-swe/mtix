@@ -89,6 +89,36 @@ func TestLoadDecisionJournal_ScopeMembers_LeaveShownEventsAndDeleteSeenByteIdent
 	assert.Contains(t, deleted, uid)
 }
 
+// A request of another asker is outside the scope, so its supersedes is ignored
+// (ADR-008 section 3.4 rule 4). The delete of its ticket must not be shown on
+// the request it names, nor set the time that request was seen as deleted.
+func TestLoadDecisionJournal_SupersederOfAnotherAsker_ItsTicketDeleteIsNotShown(t *testing.T) {
+	s, db := mutationTestStore(t)
+	sqlite.SeedDecisionDeleteTestMachineHash(t, db)
+	mustCreateNode(t, s, "MTIX-1", "")
+	mustCreateNode(t, s, "MTIX-2", "")
+	first := raiseDecisionAs(t, s, "MTIX-1", "alice", "bob", "a", "gate")
+	_, err := s.WriteDecisionComment(t.Context(), sqlite.DecisionCommentWrite{
+		TicketID: "MTIX-2", Author: "carol", To: "bob",
+		Build: func(b sqlite.DecisionCommentBuild) (sqlite.DecisionCommentBuilt, error) {
+			raw, merr := json.Marshal(model.DecisionPayload{
+				DecisionHeader: model.DecisionHeader{V: 1, Kind: "request", RequestKey: "rk-carol"},
+				DecisionRequest: &model.DecisionRequest{Question: "Proceed instead?", Key: "a", Category: "gate", Ticket: b.Ticket,
+					Asker: model.DecisionActor{Kind: "agent"}, AnswerableBy: "user", RequiresOutcome: true, Supersedes: []string{first}},
+			})
+			return sqlite.DecisionCommentBuilt{Payload: raw, Body: "Decision?"}, merr
+		},
+	})
+	require.NoError(t, err)
+	require.NoError(t, s.DeleteNode(t.Context(), "MTIX-2", false, "carol"))
+
+	j, err := s.LoadDecisionJournal(t.Context(), first)
+
+	require.NoError(t, err)
+	assert.Empty(t, j.Deletes)
+	assert.Nil(t, j.DeleteSeen)
+}
+
 func TestScopeUsesDecodedMembers(t *testing.T) {
 	for _, tc := range []struct{ name, key, needle, insert string }{
 		{"key", "a", `"key":`, `"key":"other",`},

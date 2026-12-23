@@ -179,3 +179,21 @@ func TestDecisionListOrderAndCursor(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{a, c, d}, ids(open))
 }
+
+func TestClosingSeen_UsesFirstLocalArrivalAndResolvesAnswerEcho(t *testing.T) {
+	r, a := foldRequest("r"), foldAnswer("a", "yes")
+	echo := a
+	echo.ID = "aa"
+	w := foldEvent("w", "asker", "withdraw")
+	w.Payload.DecisionWithdraw = &model.DecisionWithdraw{ReasonCode: "answered_elsewhere"}
+	earlier := w
+	earlier.ID = "z"
+	base := testNow.Add(-time.Hour)
+	for _, events := range [][]DecisionFoldEvent{{r, w, earlier}, {r, a, echo, foldOutcome("z", "applied", "aa")}} {
+		l := loaded{req: &r, card: card(events...), rec: DecisionRecord{ID: r.ID, Events: events, FirstSeen: map[string]time.Time{"w": testNow, "z": base}, BaselineAt: &base}}
+		at, ok := l.closingSeen()
+		require.True(t, ok)
+		require.Equal(t, base, at)
+		require.False(t, l.closedWithoutYou(r.To))
+	}
+}

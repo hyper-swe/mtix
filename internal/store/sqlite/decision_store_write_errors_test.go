@@ -84,7 +84,7 @@ func TestRecordDecisionAck_DamagedTable_ReturnsWrappedError(t *testing.T) {
 	f := newDecisionDamageFixture(t)
 	f.damage(t, "DROP TABLE decision_acks")
 
-	err := f.s.RecordDecisionAck(t.Context(), f.req, "bob", "closed", time.Now())
+	err := f.s.RecordDecisionAck(t.Context(), f.req, "user-1", "closed", time.Now(), nil)
 
 	require.ErrorContains(t, err, "record decision ack")
 }

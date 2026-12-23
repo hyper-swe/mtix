@@ -120,6 +120,12 @@ func TestDecisionEveryServiceOwnedCodeIsReached(t *testing.T) {
 			_, err := svc.Raise(ctx, RaiseRequest{Author: "cli", TicketID: "T-1", To: "founder", RequestKey: "k1", Request: baseRequest()})
 			return err
 		},
+		"BUSY": func(t *testing.T) error {
+			svc, st := newTestDecisionService(t)
+			st.fenceAlwaysMoves = true
+			_, err := svc.Raise(ctx, RaiseRequest{Author: "agent-a", TicketID: "T-1", To: "founder", RequestKey: "k1", Request: baseRequest()})
+			return err
+		},
 		"RATE_LIMITED": func(t *testing.T) error {
 			svc, err := NewDecisionService(&fakeDecisionStore{}, DecisionConfig{Now: func() time.Time { return testNow }, RaisePerHour: func() int { return 1 }})
 			require.NoError(t, err)
@@ -143,9 +149,9 @@ func TestDecisionEveryServiceOwnedCodeIsReached(t *testing.T) {
 	owned := []string{"NOT_FOUND", "AMBIGUOUS_ID", "INVALID_INPUT", "INPUT_REQUIRED", "NOTE_REQUIRED", "LINK_REQUIRED", "LINK_NOT_OPENED",
 		"CONFLICT", "CONFLICTED", "WITHDRAWN", "SUPERSEDED", "APPLIED", "TICKET_DELETED", "UNSUPPORTED_DECISION",
 		"FORBIDDEN_SELF_ANSWER", "NOT_AN_ANSWERER", "USER_CHANNEL_REQUIRED", "NOT_ASKER", "IDENTITY_REQUIRED",
-		"ATTESTATION_REQUIRED", "RATE_LIMITED"}
-	require.Len(t, owned, 21)
-	require.Len(t, drive, 21, "one driver per service-owned code")
+		"ATTESTATION_REQUIRED", "RATE_LIMITED", "BUSY"}
+	require.Len(t, owned, 22)
+	require.Len(t, drive, 22, "one driver per service-owned code")
 	for _, code := range owned {
 		t.Run(code, func(t *testing.T) {
 			do, ok := drive[code]
@@ -155,5 +161,5 @@ func TestDecisionEveryServiceOwnedCodeIsReached(t *testing.T) {
 			require.Equal(t, DecisionCode(code), DecisionErrorCode(err), err.Error())
 		})
 	}
-	require.Len(t, DecisionAdapterErrors, 7, "21 service-owned plus 7 adapter-owned codes make the 28 of section 9.1")
+	require.Len(t, DecisionAdapterErrors, 7, "22 service-owned plus 7 adapter-owned codes: the 28 of section 9.1 and BUSY (MTIX-219.46)")
 }

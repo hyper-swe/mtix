@@ -6,6 +6,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/hyper-swe/mtix/internal/model"
@@ -13,17 +14,36 @@ import (
 
 // Answer writes an answer (ADR-008 sections 4.4, 5.3). Every refusal happens
 // before any write, and the request's inbox ack rides the same transaction.
+// A concurrent write to the card redoes every check (MTIX-219.46).
 func (s *DecisionService) Answer(ctx context.Context, r AnswerRequest) (DecisionResult, error) {
 	if err := requireDecisionIdentity(r.Author); err != nil {
 		return DecisionResult{}, err
 	}
-	l, err := s.load(ctx, r.Ref)
+	return s.fenced("decision "+r.Ref, func() (DecisionResult, error) { return s.answerOnce(ctx, r) })
+}
+
+func (s *DecisionService) answerOnce(ctx context.Context, r AnswerRequest) (DecisionResult, error) {
+	l, err := s.loadForWrite(ctx, r.Ref, r.Author)
+	if err != nil {
+		return DecisionResult{}, err
+	}
+	err = l.checkConfirmation(r.Confirmed)
 	if err != nil {
 		return DecisionResult{}, err
 	}
 	prior, err := s.retried(ctx, r.Author, r.RequestKey, "answer", l)
 	if prior != nil {
-		return *prior, nil
+		// A rewrite can reuse the event id between the snapshot and key
+		// lookup. Retry the journal read once, checking the key both times.
+		if result, matchErr := l.repeatedAnswer(*prior, r, true); matchErr == nil {
+			return result, nil
+		}
+		l, err = s.loadByID(ctx, prior.DecisionID)
+		if err != nil {
+			return DecisionResult{}, err
+		}
+		prior.State = l.card.State
+		return l.repeatedAnswer(*prior, r, true)
 	}
 	if err != nil {
 		return DecisionResult{}, err
@@ -37,9 +57,41 @@ func (s *DecisionService) Answer(ctx context.Context, r AnswerRequest) (Decision
 		return DecisionResult{}, err
 	}
 	if own != "" {
-		return DecisionResult{EventID: own, DecisionID: l.rec.ID, State: l.card.State, Idempotent: true}, nil
+		res := DecisionResult{EventID: own, DecisionID: l.rec.ID, State: l.card.State, Idempotent: true}
+		return l.repeatedAnswer(res, r, false)
 	}
 	return s.writeAnswer(ctx, l, r)
+}
+
+// checkConfirmation verifies that the caller confirmed this exact request.
+func (l loaded) checkConfirmation(v *DecisionView) error {
+	if v == nil {
+		return nil
+	}
+	if v.ID != l.rec.ID || v.requestBody == "" || v.requestBody != l.rec.requestBody || v.Asker != l.asker() || v.NodeID != l.rec.NodeID {
+		return staleConfirmation()
+	}
+	return nil
+}
+
+// A fresh-key duplicate has already passed ownAnswer's normalized comparison.
+// A key replay returns the earlier result even if the submitted fields differ.
+func (l loaded) repeatedAnswer(res DecisionResult, r AnswerRequest, replay bool) (DecisionResult, error) {
+	for i := range l.rec.Events {
+		e := &l.rec.Events[i]
+		if e.ID != res.EventID || e.Author != r.Author || e.Payload.Target != res.DecisionID || e.Payload.DecisionAnswer == nil || e.DecodeErr != nil {
+			continue
+		}
+		if replay && e.Payload.RequestKey != r.RequestKey {
+			continue
+		}
+		stored, sent := e.Payload.DecisionAnswer, r.Answer
+		different := replay && (stored.Option != sent.Option || stored.InputValue != sent.InputValue ||
+			stored.Note != sent.Note || !slices.Equal(stored.OpenedLinks, sent.OpenedLinks))
+		res.Repeat = &AnswerRepeat{Event: *e, KeyReplay: replay, Different: different}
+		return res, nil
+	}
+	return DecisionResult{}, decisionFail(DecisionInvalidInput, "look again with mtix decisions show", "earlier answer unavailable in this snapshot")
 }
 
 // checkAnswerable runs every refusal that precedes an answer write: closed or
@@ -68,7 +120,19 @@ func (s *DecisionService) writeAnswer(ctx context.Context, l loaded, r AnswerReq
 		DecisionShortID(l.rec.ID), r.Answer.Option, r.Author, r.Answer.Decider.Kind, r.Answer.Channel, DecisionShortID(l.rec.ID))
 	w := DecisionWrite{Author: r.Author, To: l.asker(), AckAgent: r.Author, AckEvent: l.rec.ID,
 		Build: func(DecisionBuild) (DecisionBuilt, error) { return DecisionBuilt{Payload: raw, Body: body}, nil }}
+	if v := r.Confirmed; v != nil {
+		w.CheckRequest = func(author, node, body string) error {
+			if author != v.Asker || node != v.NodeID || body != v.requestBody {
+				return staleConfirmation()
+			}
+			return nil
+		}
+	}
 	return s.write(ctx, l, w, "answer")
+}
+
+func staleConfirmation() error {
+	return decisionFail(DecisionInvalidInput, "look again with mtix decisions show", "decision changed; look again before answering")
 }
 
 // isUserChannel reports the channels a person answers through (ADR-008 5.2).

@@ -25,8 +25,21 @@ func (s *DecisionService) Raise(ctx context.Context, r RaiseRequest) (DecisionRe
 	if r.To == "" || r.TicketID == "" || r.RequestKey == "" {
 		return DecisionResult{}, decisionFail(DecisionInvalidInput, "", "to, ticket and request_key are required")
 	}
-	if s.cfg.RequireLink != nil && r.Request.Category != "" && s.cfg.RequireLink(r.Request.Category) && len(r.Request.Links) == 0 {
-		return DecisionResult{}, decisionFail(DecisionLinkRequired, "add --link", "category %q requires a link", r.Request.Category)
+	if missing := MissingDecisionLink(&r.Request, s.cfg.RequiredLinkKind, s.cfg.RequireLink); missing != "" {
+		return DecisionResult{}, decisionFail(DecisionLinkRequired, "add --link", "category %q requires a link of kind %q", r.Request.Category, missing)
+	}
+	// A concurrent raise by the same author redoes every lookup (MTIX-219.46).
+	return s.fenced(fmt.Sprintf("request key %q", r.RequestKey), func() (DecisionResult, error) { return s.raiseOnce(ctx, r) })
+}
+
+func (s *DecisionService) raiseOnce(ctx context.Context, r RaiseRequest) (DecisionResult, error) {
+	// A raise is a write: bring the index up to date first (install it on a
+	// board that never had one, MTIX-219.43; index journal rows past the scan
+	// watermark, MTIX-219.45), so the key, current-request and rate lookups
+	// below see every decision already in the journal. Reads alone never do this.
+	fence, err := s.catchUp(ctx)
+	if err != nil {
+		return DecisionResult{}, err
 	}
 	hits, err := s.store.FindDecisionByKey(ctx, r.Author, r.RequestKey)
 	if err != nil {
@@ -44,7 +57,14 @@ func (s *DecisionService) Raise(ctx context.Context, r RaiseRequest) (DecisionRe
 	if err != nil {
 		return DecisionResult{}, err
 	}
-	w := DecisionWrite{TicketID: r.TicketID, Author: r.Author, To: r.To, Hop: s.hop(r.To), At: s.cfg.Now(), Build: raiseBuilder(r, hits, stored, cur)}
+	// The write refuses if this author wrote a decision, or a current request
+	// changed, after the lookups above (MTIX-219.46).
+	fence.Authors = []string{r.Author}
+	for _, c := range cur {
+		fence.Watch = append(fence.Watch, c.id)
+	}
+	w := DecisionWrite{TicketID: r.TicketID, Author: r.Author, To: r.To, Hop: s.hop(r.To), At: s.cfg.Now(), Build: raiseBuilder(r, hits, stored, cur), Fence: &fence}
+	s.readyToWrite()
 	res, err := s.store.WriteDecision(ctx, w)
 	if err != nil {
 		return DecisionResult{}, mapDecisionStoreErr(err, "decision")
@@ -116,24 +136,22 @@ func raiseBuilder(r RaiseRequest, hits []DecisionKeyHit, stored string, cur []cu
 		if err != nil {
 			return DecisionBuilt{}, err
 		}
-		if id := identicalCurrent(cur, d.IdentitySHA256); id != "" {
-			return DecisionBuilt{Existing: id}, nil
-		}
-		// The retry's identity excludes supersedes, so it matches the stored request
-		// whatever chain of re-asks has formed since (ADR-008 section 4.5).
-		identity := d.IdentitySHA256
-		if len(cur) > 0 {
-			req.Supersedes = supersedeIDs(cur)
-			if raw, _, err = encodeDecision(p, r.Author); err != nil {
-				return DecisionBuilt{}, err
-			}
-		}
-		replay, err := replayedRequest(hits, stored, identity, r.RequestKey)
+		// A retry belongs to its original request, even after a re-ask.
+		replay, err := replayedRequest(hits, stored, d.IdentitySHA256, r.RequestKey)
 		if err != nil {
 			return DecisionBuilt{}, err
 		}
 		if replay != "" {
 			return DecisionBuilt{Existing: replay}, nil
+		}
+		if id := identicalCurrent(cur, d.IdentitySHA256); id != "" {
+			return DecisionBuilt{Existing: id}, nil
+		}
+		if len(cur) > 0 {
+			req.Supersedes = supersedeIDs(cur)
+			if raw, _, err = encodeDecision(p, r.Author); err != nil {
+				return DecisionBuilt{}, err
+			}
 		}
 		body, err := model.DecisionFallback(DecisionShortID(b.EventID), r.TicketID, r.Author, req.Question)
 		if err != nil {

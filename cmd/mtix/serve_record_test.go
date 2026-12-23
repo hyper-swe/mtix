@@ -38,19 +38,22 @@ func freeLoopbackPort(t *testing.T) int {
 // serve. The returned stop function ends serve with SIGTERM and waits for it.
 func startRealServe(t *testing.T, mtixDir string) (port int, stop func()) {
 	t.Helper()
+	return startServeRun(t, mtixDir, func(port int) error { return runServeWith(serveConfig("127.0.0.1", port)) })
+}
+
+// startServeRun is startRealServe for any way to run serve on the given port.
+func startServeRun(t *testing.T, mtixDir string, run func(port int) error) (port int, stop func()) {
+	t.Helper()
 	port = freeLoopbackPort(t)
 	sig := make(chan os.Signal, 8)
 	signal.Notify(sig, syscall.SIGTERM) // keep a stray SIGTERM from killing the test binary
 	t.Cleanup(func() { signal.Stop(sig) })
 
 	done := make(chan error, 1)
-	go func() { done <- runServeWith(serveConfig("127.0.0.1", port)) }()
+	go func() { done <- run(port) }()
 
-	require.Eventually(t, func() bool {
-		_, ok := readServeRecord(mtixDir)
-		return ok
-	}, 10*time.Second, 25*time.Millisecond, "serve never became discoverable")
-
+	// Registered before the wait, so a serve that starts too slowly is stopped too.
+	// SIGTERM is repeated because serve may not have its signal handler yet.
 	var stopped bool
 	stop = func() {
 		if stopped {
@@ -73,6 +76,11 @@ func startRealServe(t *testing.T, mtixDir string) (port int, stop func()) {
 		}
 	}
 	t.Cleanup(stop)
+
+	require.Eventually(t, func() bool {
+		_, ok := readServeRecord(mtixDir)
+		return ok
+	}, 10*time.Second, 25*time.Millisecond, "serve never became discoverable")
 	return port, stop
 }
 

@@ -1,0 +1,44 @@
+[1mDECISION d-7f3a91c2[0m
+
+  [2mStatus    [0m[1;33mOPEN[0m
+  [2mAsked by  [0magent-a (agent, declared)
+  [2mAsked     [0m2026-12-09T13:45:00Z (2h15m ago)
+  [2mAnswer by [0mfounder (user answer required)
+  [2mTicket    [0mMTIX-219.38
+  [2mDeadline  [0m2026-12-10T09:00:00Z (in 17h0m)
+
+[1;36mQUESTION[0m
+  Which storage engine should the new sync hub use for the audit log? The choice
+  is hard to reverse once data is written.
+
+[1;36mCONTEXT[0m
+  The audit log grows by about 2 GB a day.
+  Retention is 7 years.
+
+[1;36mOPTIONS (3)[0m
+
+[1m  1. Use the existing Postgres hub[0m
+     [2mid: pg[0m
+     If chosen: No new infrastructure, but the audit table competes with live
+     traffic for IO.
+
+[1m  2. Add an append-only log store[0m
+     [1;32m** RECOMMENDED **[0m
+     [2mid: log[0m
+     If chosen: Cheap sequential writes and easy retention; one more service to
+     run and back up.
+     Takes an input value (text, optional): add --input-value
+
+[1m  3. Defer and keep local files[0m
+     [2mid: defer[0m
+     If chosen: Zero work now; the hub cannot serve audit queries.
+     Needs a note: add --note
+
+[1;36mLINKS[0m
+  - adr (required): https://example.com/adr/8
+
+[1;36mRECOMMENDATION[0m
+  Option 2, Add an append-only log store. Best fit for append-only data and the
+  cheapest to operate.
+
+To answer: mtix decisions answer d-7f3a91c2 --option <option id>

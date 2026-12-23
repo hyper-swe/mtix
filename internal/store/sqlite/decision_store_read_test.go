@@ -69,29 +69,29 @@ func TestLoadDecisionJournal_ReadsEventsLocalFactsAcksAndDeletes(t *testing.T) {
 	s, db := mutationTestStore(t)
 	sqlite.SeedDecisionDeleteTestMachineHash(t, db)
 	mustCreateNode(t, s, "MTIX-1", "")
-	req := raiseDecisionAs(t, s, "MTIX-1", "alice", "bob", "a", "gate")
-	ans, err := s.WriteDecisionComment(t.Context(), sqlite.DecisionCommentWrite{Target: req, Author: "bob", To: "alice", AckAgent: "bob", AckEvent: req,
+	req := raiseDecisionAs(t, s, "MTIX-1", "agent-a", "user-1", "a", "gate")
+	ans, err := s.WriteDecisionComment(t.Context(), sqlite.DecisionCommentWrite{Target: req, Author: "user-1", To: "agent-a", AckAgent: "user-1", AckEvent: req,
 		Build: func(sqlite.DecisionCommentBuild) (sqlite.DecisionCommentBuilt, error) {
 			return sqlite.DecisionCommentBuilt{Payload: answerJSON(t, req, "ak"), Body: "Answer"}, nil
 		}})
 	require.NoError(t, err)
 	at := time.Date(2026, 12, 2, 8, 30, 0, 0, time.UTC)
-	require.NoError(t, s.RecordDecisionAck(t.Context(), req, "bob", "closed", at))
+	require.NoError(t, s.RecordDecisionAck(t.Context(), req, "user-1", "closed", at, nil))
 
 	j, err := s.LoadDecisionJournal(t.Context(), req)
 	require.NoError(t, err)
 	require.Len(t, j.Events, 2)
 	require.Equal(t, req, j.Events[0].EventID, "the request comes first")
-	require.Equal(t, "alice", j.Events[0].Author)
-	require.Equal(t, "bob", j.Events[0].To)
+	require.Equal(t, "agent-a", j.Events[0].Author)
+	require.Equal(t, "user-1", j.Events[0].To)
 	require.Equal(t, ans.EventID, j.Events[1].EventID)
-	require.Equal(t, map[string]string{req: "alice", ans.EventID: "bob"}, j.LocalWrites, "both events were written on this replica")
-	require.Equal(t, []sqlite.DecisionAckRow{{By: "bob", Kind: "closed", At: at}}, j.Acks)
+	require.Equal(t, map[string]string{req: "agent-a", ans.EventID: "user-1"}, j.LocalWrites, "both events were written on this replica")
+	require.Equal(t, []sqlite.DecisionAckRow{{By: "user-1", Kind: "closed", At: at}}, j.Acks)
 	require.False(t, j.TicketMissing)
 	require.False(t, j.Rebuilding)
 	require.Empty(t, j.Deletes)
 
-	require.NoError(t, s.DeleteNode(t.Context(), "MTIX-1", false, "alice"))
+	require.NoError(t, s.DeleteNode(t.Context(), "MTIX-1", false, "agent-a"))
 	j, err = s.LoadDecisionJournal(t.Context(), req)
 	require.NoError(t, err)
 	require.True(t, j.TicketMissing, "the ticket row is gone")

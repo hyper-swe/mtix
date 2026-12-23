@@ -359,3 +359,51 @@ func TestDecisionAdapterErrorsMapped(t *testing.T) {
 		require.NotEmpty(t, DecisionAdapterErrors[code], code)
 	}
 }
+
+type replacedAnswerStore struct {
+	*fakeDecisionStore
+	replacement DecisionFoldEvent
+	restore     bool
+	reads       int
+}
+
+func (s *replacedAnswerStore) LoadDecision(ctx context.Context, id string) (DecisionRecord, error) {
+	s.reads++
+	return s.fakeDecisionStore.LoadDecision(ctx, id)
+}
+
+func (s *replacedAnswerStore) FindDecisionByKey(ctx context.Context, author, key string) ([]DecisionKeyHit, error) {
+	previous := s.events[1]
+	s.events[1] = s.replacement
+	hits, err := s.fakeDecisionStore.FindDecisionByKey(ctx, author, key)
+	if s.restore {
+		s.events[1] = previous
+	}
+	return hits, err
+}
+
+func TestDecisionAnswerReplayRechecksKey(t *testing.T) {
+	for _, restore := range []bool{false, true} {
+		svc, st := newTestDecisionService(t)
+		id := seed(t, st, nil)
+		event := seedAnswer(t, st, "founder", id, "approve", "old")
+		st.override = event
+		seedAnswer(t, st, "founder", id, "approve", "new")
+		store := &replacedAnswerStore{fakeDecisionStore: st, replacement: st.events[2], restore: restore}
+		st.events = st.events[:2]
+		svc.store = store
+		result, err := ans(svc, id, "founder", store.replacement.Payload.RequestKey, okAnswer("approve"))
+		require.Empty(t, st.writes)
+		require.Equal(t, 2, store.reads)
+		if restore {
+			require.Error(t, err)
+			require.Nil(t, result.Repeat)
+			continue
+		}
+		require.NoError(t, err)
+		require.NotNil(t, result.Repeat)
+		require.Equal(t, event, result.Repeat.Event.ID)
+		require.Equal(t, store.replacement.Payload.RequestKey, result.Repeat.Event.Payload.RequestKey)
+		require.Equal(t, "new", result.Repeat.Event.Payload.Note)
+	}
+}

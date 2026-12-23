@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -54,7 +55,13 @@ func busyReadCases() []busyReadCase {
 		{"orphans", func() error { return runOrphans("", false) }, false},
 		{"dep show", func() error { return runDepShow("TEST-1") }, false},
 		{"agent work", func() error { return runAgentWork("reader") }, true},
-		{"verify", func() error { return runVerify("TEST-1") }, true},
+		{"verify", func() error {
+			// The fixture stores a made-up hash: the report is printed, then exit 2.
+			if err := runVerify("TEST-1"); !errors.Is(err, errVerifyNotProven) {
+				return fmt.Errorf("verify of a made-up hash: %w", err)
+			}
+			return nil
+		}, true},
 		{"inbox", func() error { return runInbox("reader", false, 0, "") }, false},
 	}
 }

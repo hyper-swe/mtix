@@ -88,13 +88,13 @@ func TestRunVerify_DuplicateNodeUIDs_ReportsRecoveryTextAndJSON(t *testing.T) {
 		`UPDATE nodes SET uid = (SELECT uid FROM nodes WHERE id = 'TEST-1') WHERE id = 'TEST-2'`)
 	require.NoError(t, err)
 
-	text := captureStdout(t, func() { require.NoError(t, runVerify("")) })
+	text := captureStdout(t, func() { require.ErrorIs(t, runVerify(""), errVerifyNotProven) })
 	for _, want := range []string{"INTEGRITY FAILURE", `"TEST-1", "TEST-2"`, "UPDATE nodes SET uid = ''"} {
 		assert.Contains(t, text, want)
 	}
 
 	app.jsonOutput = true
-	raw := captureStdout(t, func() { require.NoError(t, runVerify("")) })
+	raw := captureStdout(t, func() { require.ErrorIs(t, runVerify(""), errVerifyNotProven) })
 	var got map[string]any
 	require.NoError(t, json.Unmarshal([]byte(raw), &got))
 	assert.Equal(t, false, got["uid_unique_ok"])

@@ -1009,15 +1009,43 @@ paths:
         "200":
           description: GC complete
 
-  /admin/verify:
-    get:
+  # Unlike the admin paths above, this one is under /api/v1 (MTIX-368).
+  /api/v1/admin/verify:
+    post:
       operationId: adminVerify
-      summary: Run database integrity diagnostics
-      description: Localhost only. Not under /api/v1.
+      summary: Verify content hashes, uids and the database
+      description: >-
+        Compares stored content hashes with the content and looks for shared
+        uids. Without an id it covers every node that is not soft-deleted and
+        runs SQLite's integrity_check as well. A body must be exactly one JSON
+        object with no field but id, given once, as a string; anything else is
+        a 400. The answer is 200 whenever the check ran, whatever it found; it
+        has the same fields as `mtix verify --json`.
       tags: [Admin]
+      parameters:
+        - $ref: "#/components/parameters/csrfHeader"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                id:
+                  type: string
+                  description: Node to check; absent or empty means the whole board
       responses:
         "200":
-          description: Verification results
+          description: The check ran; status says what it found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VerifyReport"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
 
 components:
   parameters:
@@ -1249,6 +1277,58 @@ components:
           type: array
           items:
             type: string
+
+    VerifyReport:
+      type: object
+      required: [status, verified, total_nodes, mismatches, no_hash, uid_unique_ok]
+      properties:
+        id:
+          type: string
+          description: The node asked for; absent for the whole board
+        status:
+          type: string
+          description: >-
+            ok: every node asked for was compared and matches, and none of them
+            shares a uid; for one node this says nothing about the others.
+            mismatch: a content hash differs or a uid is shared.
+            not_checked: no mismatch, but at least one node has no stored hash.
+            Any other value is the text of SQLite's integrity_check, or of the
+            failed read, for a damaged database.
+        verified:
+          type: boolean
+          description: True only when status is ok
+        integrity_check:
+          type: boolean
+          description: >-
+            Result of SQLite's integrity_check; false also when a read failed
+            because the file is damaged. Absent for one node that was read.
+        total_nodes:
+          type: integer
+        mismatches:
+          type: array
+          items:
+            type: string
+          description: >-
+            Nodes whose stored hash is not the hash of their content, or whose
+            stored labels are not a JSON list of strings
+        no_hash:
+          type: array
+          items:
+            type: string
+          description: Nodes without a stored hash, which could not be checked
+        content_hash:
+          type: string
+          description: >-
+            Stored hash of the node asked for, empty if it has none; absent for
+            the whole board and when damage ended the check
+        uid_unique_ok:
+          type: boolean
+        uid_unique_recovery:
+          type: string
+          description: The shared uids, their nodes and the recovery
+        unfinished:
+          type: string
+          description: Why a damaged database could not be read to the end
 
     ErrorResponse:
       type: object

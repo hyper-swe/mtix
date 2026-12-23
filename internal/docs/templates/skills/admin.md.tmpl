@@ -644,7 +644,17 @@ Only for projects that sync through a Postgres hub. Run these only when the user
 
 ## Integrity Verification
 
-Run `mtix verify` to check content hash integrity across all nodes.
+Run `mtix verify` to check content hash integrity across all nodes, or `mtix verify <id>` for one.
+Exit 0 covers only what was asked for. Without an id: every node that is not soft-deleted was compared and
+matches, no uid is shared, and SQLite's `integrity_check` found no damage. With an id: that one node matches
+and its uid is not shared; it says nothing about the other nodes or the database, so never report the board
+as verified from it. Exit 2 means a hash differs, a uid is shared, or a node has no stored hash
+(`NOT CHECKED`), among the nodes asked for; exit 4 means the database is damaged, also when that shows while
+one node is read. The report is printed first for 0 and 2, and for 4 when verify itself found the damage;
+when mtix refuses to open a damaged database, also exit 4, there is no report. Content hashes of soft-deleted nodes are not checked.
+
+When a hash differs, compare the node with a backup or the git history of `.mtix/tasks.json` first.
+Never edit it to clear the mismatch: an edit stores a new hash over the changed text.
 
 **When to verify:**
 - After every import operation

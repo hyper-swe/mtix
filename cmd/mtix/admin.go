@@ -50,49 +50,6 @@ func runGC() error {
 	return nil
 }
 
-// newVerifyCmd creates the mtix verify command per FR-3.7.
-func newVerifyCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:   "verify [id]",
-		Short: "Verify content hash integrity",
-		Args:  cobra.MaximumNArgs(1),
-		RunE: func(_ *cobra.Command, args []string) error {
-			id := ""
-			if len(args) > 0 {
-				id = args[0]
-			}
-			return runVerify(id)
-		},
-	}
-}
-
-func runVerify(id string) error {
-	if app.nodeSvc == nil {
-		return fmt.Errorf("not in an mtix project")
-	}
-
-	ctx := context.Background()
-
-	if id != "" {
-		// Verify a single node.
-		node, err := app.nodeSvc.GetNode(ctx, id)
-		if err != nil {
-			return err
-		}
-
-		if app.jsonOutput {
-			return NewOutputWriter(true).WriteJSON(map[string]any{
-				"id": id, "content_hash": node.ContentHash, "verified": true,
-			})
-		}
-		fmt.Printf("%s: hash=%s (verified)\n", id, node.ContentHash)
-	} else {
-		// Full project verification: content hashes and uid uniqueness.
-		return runVerifyProject(ctx)
-	}
-	return nil
-}
-
 // newBackupCmd creates the mtix backup command per FR-7.6.
 func newBackupCmd() *cobra.Command {
 	return &cobra.Command{

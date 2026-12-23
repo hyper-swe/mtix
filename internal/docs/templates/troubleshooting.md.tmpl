@@ -321,6 +321,30 @@ tell that skew from a changed stamp on a node nobody is looking at. Follow the
 printed fix.
 Every other `closed_at` refusal is a real difference; see the sync skill.
 
+## `mtix verify` exits 2 or 4
+Exit 2 means that something differs or could not be checked; exit 4 means that
+the database file is damaged. Only exit 0 means verified. The report says which
+of these it is:
+
+- **`INTEGRITY FAILURE: N nodes with hash mismatches`** (exit 2): the content of
+  these tasks is not the content their stored hash was made from, or their labels
+  cannot be read. First step: compare each one with a backup or the git history
+  of `.mtix/tasks.json`. Do not edit it to clear the mismatch: an edit stores a
+  new hash over the changed text.
+- **`NOT CHECKED`** (exit 2): these tasks have no stored hash, so nothing is known
+  about their content. First step: compare each one with a backup or the git
+  history of `.mtix/tasks.json`.
+- **`INTEGRITY FAILURE: nodes share a uid`** (exit 2): two or more tasks have the
+  same internal identity. First step: back up with
+  `mtix backup .mtix/data/backups/pre-uid-fix.db`, then follow "Recovery:
+  Duplicate Task UIDs" in the admin skill. In a synced project ask the user
+  before anything is changed.
+- **`INTEGRITY FAILURE: the database is damaged`**, or no report because mtix
+  refuses to open the database (exit 4): SQLite found damage in the file. First
+  step: stop writing, delete nothing, also not `mtix.db-wal` or `mtix.db-shm`, and
+  copy the whole `.mtix/data/` directory to another volume. Then follow "Disk full
+  and corruption recovery" in the user manual.
+
 ## Common Errors
 
 ### Pull sync lock is busy

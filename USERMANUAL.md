@@ -2039,7 +2039,7 @@ The REST API is available at `/api/v1/` when the server is running. All mutation
 | `GET` | `/api/v1/admin/config` | Read configuration |
 | `PATCH` | `/api/v1/admin/config` | Update configuration |
 | `POST` | `/api/v1/admin/gc` | Run garbage collection |
-| `POST` | `/api/v1/admin/verify` | Run integrity check |
+| `POST` | `/api/v1/admin/verify` | Run `mtix verify`; optional body `{"id": "PROJ-1.1"}` for one task. The answer is the report of [`mtix verify --json`](#verify-integrity), with status 200 whatever it found |
 | `POST` | `/api/v1/admin/backup` | Create database backup |
 
 ### Bulk Endpoints
@@ -2433,18 +2433,28 @@ mtix verify PROJ-1.1
 Output for a full verification:
 
 ```
-Verified 42 nodes
+Checked 42 nodes
 All content hashes verified OK
+All node uids unique
+Content hashes of soft-deleted tasks are not checked.
 ```
 
 If tampering is detected:
 
 ```
-Verified 42 nodes
+Checked 42 nodes
 INTEGRITY FAILURE: 2 nodes with hash mismatches:
   - PROJ-1.1
   - PROJ-3.2.1
+Compare each one with a backup or the git history of .mtix/tasks.json first.
+Do not edit it to clear the mismatch: an edit stores a new hash over the changed text.
+All node uids unique
+Content hashes of soft-deleted tasks are not checked.
 ```
+
+A task without a stored hash is listed under `NOT CHECKED`: nothing is known about its content, so it does not count as verified.
+
+`mtix verify` exits 0 only when everything was checked and matches. It exits 2 when a hash differs, two tasks share a uid, or a task has no stored hash, and 4 when SQLite's `integrity_check` finds damage. That check runs for the whole board only, not for one task; a damaged page that `mtix verify` meets while it reads one task is exit 4 too. The report is printed first for 0 and 2, and for 4 when `mtix verify` itself found the damage; when mtix refuses to open a damaged database, also exit 4, there is no report.
 
 ### JSON Output
 
@@ -2520,11 +2530,17 @@ mtix verify --json
 
 ```json
 {
-  "total_nodes": 42,
+  "status": "ok",
   "verified": true,
-  "mismatches": []
+  "integrity_check": true,
+  "total_nodes": 42,
+  "mismatches": [],
+  "no_hash": [],
+  "uid_unique_ok": true
 }
 ```
+
+`status` is `ok` (everything compared, no difference), `mismatch` (a hash differs or a uid is shared), `not_checked` (no mismatch, but the tasks in `no_hash` have no stored hash), or SQLite's own text when the database is damaged. `integrity_check` is absent for one task, unless damage was met while it was read: then it is `false`, and `unfinished` says what failed. `POST /api/v1/admin/verify` returns the same fields.
 
 ---
 
@@ -5578,9 +5594,9 @@ mtix exits with structured codes so scripts and agents can react without parsing
 |---|---|
 | 0 | Success |
 | 1 | Generic error |
-| 2 | Attention needed — `mtix sync doctor` found a failing check, or `mtix sync harden` has changes to make (dry run) or access remains (after `--apply`); the report was printed |
+| 2 | Attention needed — `mtix sync doctor` found a failing check, or `mtix sync harden` has changes to make (dry run) or access remains (after `--apply`), or `mtix verify` found a mismatch or a task it could not check; the report was printed |
 | 3 | Disk full — a write or backup was refused or failed because the volume is out of space; free space and retry |
-| 4 | Database corrupted — an integrity gate failed at open (a failed open-time integrity gate: truncation or header check, `quick_check`, or `SQLITE_CORRUPT`); see "Disk full and corruption recovery". A busy or locked open (`integrity check … could not run`) is exit 1, not 4 |
+| 4 | Database corrupted — an integrity gate failed at open (a failed open-time integrity gate: truncation or header check, `quick_check`, or `SQLITE_CORRUPT`), or `mtix verify` found damage and printed its report; see "Disk full and corruption recovery". A busy or locked open (`integrity check … could not run`) is exit 1, not 4 |
 | 5 | Inbox empty — `mtix inbox --wait` with a positive timeout timed out with no addressed events; a worker's poll loop treats this as "nothing yet, loop again" (distinct from 0 = woke with work). Only `--wait` returns this; a plain `mtix inbox` list exits 0 even when empty. Note: a harness-hosted (Claude) agent cannot stay parked *between* turns — a dormant session runs no poller, so `mtix_inbox_wait` only watches the inbox *within* a live turn. To wake a dormant agent when work lands, cold-start it with an exec wake hook on the worker host (see "Waking agents: delivery that terminates in the prompt"), or use channel push / a background watcher for a live session |
 
 | 6 | Inbox wake lease held or no longer owned — the reference wake coalesces held runs and stops a stale holder; disk-full 3 and corruption 4 retain priority |
@@ -5659,7 +5675,7 @@ mtix refuses work it cannot finish safely (NFR-2.8). On a nearly full volume you
 
 If a write fails at the filesystem level anyway (`disk is full`, `disk I/O error`), mtix latches into **fail-stop** for that process: all further writes are refused so a bad situation cannot get worse. Free space (or fix the disk) and start fresh.
 
-**`integrity check … could not run` is not corruption.** When another process holds the database (several mtix processes opening a new store at the same moment, a backup, a sync run), mtix retries the open for a short, bounded time. If the database stays busy, locked or mid-schema-change, or the check is cut short (cancelled, a transient I/O error, out of memory), the open fails with `integrity check on <path> could not run (<cause>) … (this is not corruption)` and exits **1** (generic error). Earlier builds reported such an open as `database corrupted` with exit **4**; exit 4 now means only a failed open-time integrity gate (the truncation or header check, a failed `quick_check`, or a `SQLITE_CORRUPT` result). A real corruption is worded `database corruption detected by the integrity check … run 'mtix recover'` and never says `could not run`. What to do: retry the command in a moment, and check for other mtix processes or tools using `.mtix/data/` (`mtix` daemons, backups, editors that snapshot the folder). If it repeats while nothing else is running, check the volume for I/O errors or low space, then run `mtix verify`. Do not run `mtix recover` or move any files for this message alone.
+**`integrity check … could not run` is not corruption.** When another process holds the database (several mtix processes opening a new store at the same moment, a backup, a sync run), mtix retries the open for a short, bounded time. If the database stays busy, locked or mid-schema-change, or the check is cut short (cancelled, a transient I/O error, out of memory), the open fails with `integrity check on <path> could not run (<cause>) … (this is not corruption)` and exits **1** (generic error). Earlier builds reported such an open as `database corrupted` with exit **4**; exit 4 now means only a failed open-time integrity gate (the truncation or header check, a failed `quick_check`, or a `SQLITE_CORRUPT` result), or damage that `mtix verify` found and reported. A real corruption is worded `database corruption detected by the integrity check … run 'mtix recover'` and never says `could not run`. What to do: retry the command in a moment, and check for other mtix processes or tools using `.mtix/data/` (`mtix` daemons, backups, editors that snapshot the folder). If it repeats while nothing else is running, check the volume for I/O errors or low space, then run `mtix verify`. Do not run `mtix recover` or move any files for this message alone.
 
 If mtix reports `database … is truncated`, `integrity check … failed` or `database corruption detected by the …` at startup (exit 4; a damaged file is reported this way on every open path, including `enable WAL`, read-only opens and the integrity check):
 

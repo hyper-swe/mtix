@@ -94,7 +94,7 @@ func TestDecisionsList_ClosedNotice_ReadsOnlyWhatItShows(t *testing.T) {
 	}{
 		// One card to a page: one read for the list, two for the closures.
 		"default, later page": {reads: 3, want: "2 closed without your answer"},
-		"count": {opts: decisionListOpts{count: true}, reads: 1, want: "0"},
+		"count":               {opts: decisionListOpts{count: true}, reads: 1, want: "0"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			store := &countingDecisionStore{DecisionStore: service.NewSQLiteDecisionStore(app.store)}

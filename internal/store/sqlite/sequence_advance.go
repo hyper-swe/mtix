@@ -76,19 +76,18 @@ func advanceSequence(ctx context.Context, tx *sql.Tx, project, parentID string, 
 // counted, and a warning names the node. A create that carries no parent but
 // whose id is a child id (a live child of a soft-deleted parent, which
 // backfill emits parentless) counts in the namespace its id names, never in
-// the root counter (MTIX-112.17.16.45).
+// the root counter. Its valid ancestors still reserve their own numbers
+// even when the child number is above the limit (MTIX-112.17.16.45).
 func advanceAppliedSequence(ctx context.Context, tx *sql.Tx, e *model.SyncEvent, parentID string) error {
-	seq := deriveSeq(e.NodeID)
-	if seq > maxSequence {
-		slog.Default().Warn("sync apply: task number above the supported maximum; local ID counter not advanced",
-			"node_id", e.NodeID, "event_id", e.EventID, "max", maxSequence)
-		return nil
-	}
 	derived := parentID == ""
 	if derived {
 		parentID = model.ParseIDParent(e.NodeID)
 	}
-	if err := advanceSequence(ctx, tx, e.ProjectPrefix, parentID, seq); err != nil {
+	seq := deriveSeq(e.NodeID)
+	if seq > maxSequence {
+		slog.Default().Warn("sync apply: task number above the supported maximum; local ID counter not advanced",
+			"node_id", e.NodeID, "event_id", e.EventID, "max", maxSequence)
+	} else if err := advanceSequence(ctx, tx, e.ProjectPrefix, parentID, seq); err != nil {
 		return fmt.Errorf("apply create_node %s: %w", format.EventID(e.EventID), err)
 	}
 	if derived {

@@ -81,7 +81,7 @@ func TestRunVerify_FullProject_WithMismatch_ReportsFailure(t *testing.T) {
 	require.NoError(t, execErr)
 
 	verifyErr := runVerify("")
-	assert.NoError(t, verifyErr) // Verify succeeds but prints mismatch info.
+	assert.ErrorIs(t, verifyErr, errVerifyNotProven) // exit 2, after the report (MTIX-368)
 }
 
 // TestRunVerify_FullProject_WithMismatch_JSONMode verifies JSON mismatch output.
@@ -97,7 +97,7 @@ func TestRunVerify_FullProject_WithMismatch_JSONMode(t *testing.T) {
 	require.NoError(t, execErr)
 
 	err := runVerify("")
-	assert.NoError(t, err)
+	assert.ErrorIs(t, err, errVerifyNotProven)
 }
 
 // --- runBackup tests ---

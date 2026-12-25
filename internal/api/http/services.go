@@ -50,7 +50,8 @@ type DependencyWriter interface {
 
 // AdminReader exposes integrity diagnostics per FR-6.3.
 type AdminReader interface {
-	Verify(context.Context) (*service.IntegrityReport, error)
+	// Verify checks the node with the given id, or the whole board for "".
+	Verify(context.Context, string) (*service.IntegrityReport, error)
 }
 
 // AdminWriter exposes backup and owned lifecycle operations per FR-6.3a/FR-7.1.

@@ -189,7 +189,7 @@ func TestAdminRoutes_CorrectEndpoints(t *testing.T) {
 		{"export", "GET", "/admin/export"},
 		{"import", "POST", "/admin/import"},
 		{"gc", "POST", "/admin/gc"},
-		{"verify", "GET", "/admin/verify"},
+		{"verify", "POST", "/api/v1/admin/verify"},
 	}
 
 	for _, tt := range tests {

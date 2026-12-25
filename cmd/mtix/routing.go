@@ -44,7 +44,8 @@ var adminRoutes = map[string]adminRoute{
 	"export": {method: "GET", path: "/admin/export"},
 	"import": {method: "POST", path: "/admin/import"},
 	"gc":     {method: "POST", path: "/admin/gc"},
-	"verify": {method: "GET", path: "/admin/verify"},
+	// The route the server has: under /api/v1, and a POST (MTIX-368).
+	"verify": {method: "POST", path: "/api/v1/admin/verify"},
 }
 
 // adminRoute describes how a CLI admin command maps to a REST endpoint.
@@ -156,6 +157,9 @@ func routeToServer(cmd *cobra.Command, args []string, port int) error {
 
 	// Check if this is an admin command.
 	if route, ok := adminRoutes[cmdName]; ok {
+		if cmdName == "verify" {
+			return routeVerify(route, verifyTarget(args), port)
+		}
 		return routeAdminCommand(route, port)
 	}
 

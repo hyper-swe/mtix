@@ -1,9 +1,9 @@
 # CI and release gates
 
-Pull requests run **37 CI checks**: the full Linux matrix plus exactly one
+Pull requests run **43 CI checks**: the full Linux matrix plus exactly one
 macOS job (`test-go-shard (macos-latest, other)`). Every push to `main` and the
-nightly schedule (03:17 UTC, default branch) run **51 CI checks**, which adds
-the fourteen macOS SQLite, `cmd/mtix` and service shard legs. Merge only the
+nightly schedule (03:17 UTC, default branch) run **59 CI checks**, which adds
+the sixteen macOS SQLite, `cmd/mtix` and service shard legs. Merge only the
 reviewed commit with every check successful; a skipped or cancelled check is
 not a passing check. `test-go` is the required status check on `main` and keeps that exact
 name; it is the only required check.
@@ -12,13 +12,13 @@ name; it is the only required check.
 | --- | ---: | --- |
 | `test-go-shard (OS, other)` | 2 | The other-package shard on each of `ubuntu-22.04` and `macos-latest` |
 | `test-go-sqlite (OS, shard N)` | 12 (PR: 6) | Six SQLite test shards, heaviest tests pinned (MTIX-270, MTIX-131.2; the remote bar runs the same six); macOS legs run on push and nightly only |
-| `test-go-cmd (OS, shard N)` | 12 (PR: 6) | Six `cmd/mtix` test shards (MTIX-272, MTIX-272.1); macOS legs run on push and nightly only |
+| `test-go-cmd (OS, shard N)` | 16 (PR: 8) | Eight `cmd/mtix` test shards (MTIX-272, MTIX-272.1); macOS legs run on push and nightly only |
 | `test-go-service (OS, shard N)` | 4 (PR: 2) | Two service test shards; macOS legs run on push and nightly only |
-| `test-go` | 1 | Require every Go shard job the event generates (thirty on push and nightly, sixteen on a PR) to succeed; on a PR also run the main macOS health check |
+| `test-go` | 1 | Require every Go shard job the event generates (thirty-four on push and nightly, eighteen on a PR) to succeed; on a PR also run the main macOS health check |
 | `test-web` | 1 | Web tests |
 | `lint` | 1 | Pinned Go lint |
 | `pg-16 package`, `pg-17 package` | 4 | Transport and end-to-end suites against each PostgreSQL version |
-| `pg-16 cmd/mtix shard N`, `pg-17 cmd/mtix shard N` | 12 | The `cmd/mtix` tests in six shards per PostgreSQL version (MTIX-272, MTIX-272.1) |
+| `pg-16 cmd/mtix shard N`, `pg-17 cmd/mtix shard N` | 16 | The `cmd/mtix` tests in eight shards per PostgreSQL version (MTIX-272, MTIX-272.1) |
 | `test-fault-injection` | 1 | Disk-full and crash durability conformance |
 | `build` | 1 | Check the quiet relay reference and both relay benchmarks, then build and verify the binary |
 
@@ -106,7 +106,7 @@ Policy, newest `push` or `schedule` run first (other events never count):
 The explicit package lists are in `scripts/ci-go-shards/`:
 
 - `sqlite.txt`: `internal/store/sqlite`, run in the separate six-test-shard matrix (macOS legs on push and nightly only).
-- `cli.txt`: `cmd/mtix`, run in the separate six-test-shard `test-go-cmd` matrix (macOS legs on push and nightly only).
+- `cli.txt`: `cmd/mtix`, run in the separate eight-test-shard `test-go-cmd` matrix (macOS legs on push and nightly only).
 - `service.txt`: `internal/service`, run in the separate two-test-shard `test-go-service` matrix (macOS legs on push and nightly only).
 - `other.txt`: every remaining selected package.
 
@@ -239,24 +239,28 @@ bar dispatches `remote-bar.yml` from main; it does not exercise `ci.yml`.
 
 The whole-package `cmd/mtix` race run was the `test-go-shard (OS, cli)` job. It
 took 19m29s on macOS and 20m29s on Ubuntu in main run 40695298246 (PRs 251 and
-254 timed out at about 20m51s). It now runs as `test-go-cmd`: six shards per
-OS (three until MTIX-272, four until MTIX-272.1) from the same `scripts/cmd-mtix-shards.sh` hash split (same script, shard
+254 timed out at about 20m51s). It now runs as `test-go-cmd`: eight shards per
+OS (three, then four and six, until MTIX-272) from the same `scripts/cmd-mtix-shards.sh` hash split (same script, shard
 count and `-race -count=1 -timeout 20m`, nothing skipped). `scripts/ci-go-shards/cli.txt`
 still lists `cmd/mtix`, so the package partition guard proves it has exactly one
 owner, and `cmd-mtix-shards.sh check` proves every test is in exactly one shard.
-MTIX-272.1: measured with `go test -v` on one remote-bar run, the four hash shards held 715, 1005, 1056 and 790 s of test time (3566 s in all), so even a perfect four-way split is about 892 s, too close to the 15 minute (900 s) target once build and service start are added. Five shards were not enough: on PR 438 the PostgreSQL shard jobs took 728 to 931 s wall (the 15 minute bar is the whole job, about 115 s of it checkout, service start and the `check` build), and their `go test -v` output held 3476 s (PostgreSQL 16) and 3752 s (PostgreSQL 17) of test time, so even a perfect five-way split is about 870 s of job wall. The count is now six, and `scripts/cmd-mtix-shard-pins.txt` pins the forty slowest tests (measured on both PostgreSQL versions) so each of the six shards carries at most about 631 s of test time (predicted at most about 750 s of job wall); `cmd-mtix-shards.sh check` still proves every test is in exactly one shard and rejects a stale, duplicate or malformed pin. If shards drift apart, re-measure and edit the pin list, or raise the count. MTIX-272: the count was raised from three to four (all of ordinary CI, the PostgreSQL jobs and the remote bar share `SHARDS`) because three shards of the PostgreSQL and remote-bar jobs took 813 to 1313 s wall and hit the 20m timeout at random; the target is every `cmd/mtix` shard job under 15 minutes. The original budget was **12 minutes wall time per shard job** (60 percent of the 20m
+MTIX-272.1: measured with `go test -v` on one remote-bar run, the four hash shards held 715, 1005, 1056 and 790 s of test time (3566 s in all), so even a perfect four-way split is about 892 s, too close to the 15 minute (900 s) target once build and service start are added. Five shards were not enough: on PR 438 the PostgreSQL shard jobs took 728 to 931 s wall (the 15 minute bar is the whole job, about 115 s of it checkout, service start and the `check` build), and their `go test -v` output held 3476 s (PostgreSQL 16) and 3752 s (PostgreSQL 17) of test time, so even a perfect five-way split is about 870 s of job wall. The count then went to six, and `scripts/cmd-mtix-shard-pins.txt` pins the forty slowest tests (measured on both PostgreSQL versions) so each of the six shards carries at most about 631 s of test time (predicted at most about 750 s of job wall); `cmd-mtix-shards.sh check` still proves every test is in exactly one shard and rejects a stale, duplicate or malformed pin. If shards drift apart, re-measure and edit the pin list, or raise the count. MTIX-272: the count was raised from three to four (all of ordinary CI, the PostgreSQL jobs and the remote bar share `SHARDS`) because three shards of the PostgreSQL and remote-bar jobs took 813 to 1313 s wall and hit the 20m timeout at random; the target is every `cmd/mtix` shard job under 15 minutes. The original budget was **12 minutes wall time per shard job** (60 percent of the 20m
 timeout). Measured on the first `test-go-cmd` run (PR 261, run 40726735086),
 shards 1, 2 and 3: macOS 6m26s, 7m59s and 9m14s; Ubuntu 8m19s, 5m17s and 6m01s.
 All six are under budget; the slowest uses 46 percent of the timeout. If any
 shard job exceeds the budget, raise the shard count. The shard count lives in `cmd-mtix-shards.sh` (`SHARDS`) and
-a workflow test fails if CI, the PostgreSQL job and the remote bar disagree. The
+a workflow test fails if CI, the PostgreSQL job and the remote bar disagree.
+MTIX-272 then raised the count from six to eight: six shards had no timeouts, but 23
+of 60 remote-bar `cmd/mtix` jobs took over 900 s. Three main CI runs at d61a3605 held
+about 4603 s of test time, and the forty pins now leave each of the eight shards at
+most about 590 s on average (619 s in the worst single run; a prediction until two remote-bar runs show every shard under 900 s). The
 macOS remote bar (`--os macos-latest`) is sharded the same way (MTIX-112.17.42.6): see "macOS remote bar" below.
 
 ### PostgreSQL and remote bar
 
 `cmd/mtix` alone approached the 20-minute per-package budget in one
-PostgreSQL job. Its tests now run in six shards per PostgreSQL version in the
-`test-go-postgres-cmd` job, and in six parallel `bar-cmd` jobs in the remote
+PostgreSQL job. Its tests now run in eight shards per PostgreSQL version in the
+`test-go-postgres-cmd` job, and in eight parallel `bar-cmd` jobs in the remote
 bar. A test belongs to the shard picked by a stable hash of its name, so a new
 test is assigned automatically and no manifest needs editing. The guard fails
 unless every listed test is selected by exactly one shard and no shard is empty:
@@ -268,7 +272,7 @@ bash scripts/cmd-mtix-shards.sh pattern 2   # the -run regex of shard 2
 
 Each shard keeps `-race -count=1 -p 1 -timeout 20m` with nothing skipped, and
 has its own database service. The two whole-package PostgreSQL checks were
-replaced by six `cmd/mtix shard N` checks per PostgreSQL version. The remote
+replaced by eight `cmd/mtix shard N` checks per PostgreSQL version. The remote
 bar's Linux run covers exactly what `make test-race` covers,
 split into parallel jobs (see "Remote bar package sets" below). The `--os macos-latest` run
 covers the same set in sharded macOS jobs (see "macOS remote bar" below).
@@ -288,7 +292,7 @@ run therefore uses three jobs that mirror the Linux ones (MTIX-112.17.42.6):
 - `bar-macos-cmd`: `cmd/mtix` in the shards of `scripts/cmd-mtix-shards.sh`, guarded by its
   `check`.
 
-A macOS dispatch therefore runs 15 macOS jobs (1 `bar-macos`, 8 `bar-macos-shard`, 6
+A macOS dispatch therefore runs 17 macOS jobs (1 `bar-macos`, 8 `bar-macos-shard`, 8
 `bar-macos-cmd`; it was 1), plus `validate` on Ubuntu. Hosted macOS runner concurrency is
 limited and shared with the macOS legs of the main CI run, so jobs can queue. Queue time counts
 toward the wrapper's overall `RB_TIMEOUT_SECS` (default 5400 s) and each job has its own
@@ -389,7 +393,7 @@ they touch the single shared PostgreSQL database. Every job keeps `-race
 | `bar` | the PostgreSQL consumers (`scripts/remote-bar-packages/serial.txt`: `internal/store/postgres/transport`, `e2e`, `benchmarks`), plus `make lint-go` and `govulncheck` | `-p 1` | one service, one DSN |
 | `bar-parallel` | every other package (`parallel.txt`) | `-p 4` | none |
 | `bar-shard` | `internal/store/sqlite` (6 shards, MTIX-131.2), `internal/service` (2 shards) (`sharded.txt`) | per shard | none |
-| `bar-cmd` | `cmd/mtix`, 6 shards (MTIX-272.1) | `-p 1` | one service per shard |
+| `bar-cmd` | `cmd/mtix`, 8 shards (MTIX-272) | `-p 1` | one service per shard |
 
 A PostgreSQL consumer is a package whose `*_test.go` reads `MTIX_PG_TEST_DSN`
 (`e2e/postgres` only checks the workflow text and sits behind the `e2e` build
@@ -504,7 +508,7 @@ that a changed remote-bar workflow ran.
 ## Release gates
 
 Run [the release checklist](RELEASE-CHECKLIST.md) on the exact CI-green commit
-before tagging. All 51 ordinary CI checks of the main push run (the full matrix), including the thirty race shards and
+before tagging. All 59 ordinary CI checks of the main push run (the full matrix), including the thirty-four race shards and
 `test-go` aggregate, must pass alongside independent review and the other
 documented quality gates.
 

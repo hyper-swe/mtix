@@ -1,49 +1,50 @@
 # MTIX-272.1: known-heavy cmd/mtix tests pinned to a shard (see
 # scripts/cmd-mtix-shards.sh). Format: <TestName> <shard 1..SHARDS>.
-# Measured seconds are the larger of the PostgreSQL 16 and 17 shard jobs of
-# PR 438 (go test -v; 3476 and 3752 s of test time in all). The forty slowest
-# tests are placed greedily on the lightest shard after the hash split of the
-# rest, so each of six shards carries at most about 631 s. Every test not
-# listed keeps its hash shard, so a new test needs no edit here. A pin for a
-# test the binary no longer lists fails `check`: rename or drop the line.
-# Re-measure with go test -v when shards drift apart.
-TestRenumberCollision_RealHub_NoEventAppliesUnderTheOldNumber 6  # 124s
-TestRelayClone_VerifyStepCoversEveryTaskInEveryProject 4  # 104s
-TestAttachSchema_PostgresPull_PreservesLocalState 1  # 77s
-TestProp_BackfillConvergence 3  # 67s
-TestEnrolWorktree_RealHub_PushedRerunAndDelete_Enrols_PG 2  # 66s
-TestDoctorDocs_FreshStaleAndPointers_ReadOnlyJSON 1  # 55s
-TestEnrolGuard_RealBinary_DecodeTornMarkerFreeLock_KeepsRunnableFix 3  # 51s
-TestEnrolGuard_RealBinary_TornMarkerOneAside_FixRestoresOriginalStore 5  # 51s
-TestEnrolGuard_RealBinary_TornMarkerAndProbeError_PrintedFixWorks 2  # 48s
-TestEnrolGuard_RealBinary_AlertCauseAndFixSurvive 6  # 47s
-TestDoctorSchemaCurrent_CollisionPaths_ReportedWithTheirFix 4  # 45s
-TestSyncPushClone_WorkflowAfterRerun_ReplicatesStatusAndClosedAt 1  # 44s
-TestRelayClone_RecoveryNamedByRefusal_RejoinsAsNewPeer 3  # 42s
-TestHopField_PostgresPushPull_054ReaderIgnores 2  # 42s
-TestDSN_NeverInAnyFR18CommandOutput 5  # 41s
-TestDaemonOwner_ProcessConcurrentStarts 6  # 40s
+# MTIX-272: measured seconds are the larger of the PostgreSQL 16 and 17 means
+# over three main CI runs at d61a3605 (go test -v; 51030380460, 50780771723,
+# 50469138980; 4603 s of test time in all). The forty slowest tests are placed
+# greedily on the lightest shard after the hash split of the rest, so each of
+# eight shards carries at most about 590 s on average (619 s in the worst run). Every test not listed keeps its
+# hash shard, so a new test needs no edit here. A pin for a test the binary no
+# longer lists fails `check`: rename or drop the line. Re-measure with
+# go test -v when shards drift apart.
+TestRenumberCollision_RealHub_NoEventAppliesUnderTheOldNumber 1  # 145s
+TestRelayClone_VerifyStepCoversEveryTaskInEveryProject 8  # 105s
+TestProp_BackfillConvergence 6  # 79s
+TestAttachSchema_PostgresPull_PreservesLocalState 3  # 76s
+TestEnrolWorktree_RealHub_PushedRerunAndDelete_Enrols_PG 5  # 69s
+TestDoctorDocs_FreshStaleAndPointers_ReadOnlyJSON 4  # 59s
+TestDaemonOwner_ProcessConcurrentStarts 2  # 53s
+TestEnrolGuard_RealBinary_AlertCauseAndFixSurvive 7  # 52s
+TestSyncPushClone_WorkflowAfterRerun_ReplicatesStatusAndClosedAt 4  # 47s
+TestDoctorSchemaCurrent_CollisionPaths_ReportedWithTheirFix 2  # 45s
+TestDoctorRecoveryHint_DisplayContract 5  # 44s
+TestRelayClone_RecoveryNamedByRefusal_RejoinsAsNewPeer 3  # 44s
+TestEnrolGuard_RealBinary_DecodeTornMarkerFreeLock_KeepsRunnableFix 6  # 43s
+TestEnrolGuard_RealBinary_TornMarkerOneStaleAsideLiveStore_NeverAutoRestores 7  # 43s
+TestEnrolGuard_RealBinary_TornMarkerAndProbeError_PrintedFixWorks 8  # 42s
+TestUnclaimError_HostileAssignee_NoControlBytes 1  # 41s
+TestEnrolGuard_RealBinary_TornMarkerOneAside_FixRestoresOriginalStore 2  # 39s
 TestRelayClone_RecoveryAfterRecreatingTheSkippedTask_Completes 4  # 36s
-TestDoctorRecoveryHint_DisplayContract 1  # 34s
-TestSyncInit_IndexMigrationOutlivesConnectBudget 3  # 32s
-TestUnclaimError_HostileAssignee_NoControlBytes 6  # 31s
-TestRunDaemon_PullFailure_RecordsRealOutcome 5  # 31s
-TestRelayClone_RecoveryWithTaskNumberCollision_StopsAndRetiresNothing 2  # 27s
-TestTitleOutput_HostileTitles_NoControlBytes 4  # 26s
-TestRunSyncDoctor_HostileHolderIDs 2  # 26s
-TestRelayQuarantineCLI_Recreate_MakesTheTaskUnderANewID 3  # 26s
-TestRelayQuarantineCLI_Accept_KeepsContentUnappliedAndClearsDoctor 1  # 25s
-TestWakeAgentScript_DefaultDrainBound_StopsAtTwenty 4  # 25s
-TestWakeSenderIngress_UnrepresentableAuthorDoesNotBlockDispatch 6  # 24s
-TestTitleOutput_JSONPaths_StayByteExact 5  # 24s
-TestRelayQuarantineCLI_Resolve_RejectsBadInput 2  # 23s
-TestRelayQuarantineCLI_Collision_IsListedAndDoctored 3  # 23s
-TestRelayClone_SkipFromEarlierTick_IsStillListedAndStopsStep1 1  # 22s
-TestRunShow_HostileAnnotationID_RendersPrintableASCII 5  # 21s
-TestDepShow_HostileStoredFromID_NoControlBytes 4  # 21s
-TestDepShow_HostileIDs_JSONByteExact 6  # 21s
-TestStale_HostileAgentID_JSONByteExact 4  # 20s
-TestPushLoop_ManyHeldCreationsAndAWriter_PushStillCompletes 6  # 20s
-TestDepShow_HostileIDArgument_NoControlBytes 5  # 20s
-TestDoctorFixLines_AllHostileIDs_TypeableAndResolve 1  # 19s
-TestStale_HostileAgentID_NoControlBytes 3  # 19s
+TestDSN_NeverInAnyFR18CommandOutput 5  # 36s
+TestTitleOutput_HostileTitles_NoControlBytes 3  # 35s
+TestHopField_PostgresPushPull_054ReaderIgnores 6  # 35s
+TestRelayLateJoiner_DocumentedCommands_ExchangeWork 7  # 32s
+TestSyncInit_IndexMigrationOutlivesConnectBudget 8  # 32s
+TestRunDaemon_PullFailure_RecordsRealOutcome 4  # 32s
+TestWakeSenderIngress_UnrepresentableAuthorDoesNotBlockDispatch 2  # 31s
+TestRelayClone_ProvisionalChild_KeepsIDAndEditsReachBothPeers 1  # 29s
+TestDepShow_HostileIDs_JSONByteExact 5  # 29s
+TestRunSyncDoctor_HostileHolderIDs 3  # 29s
+TestRelayClone_RelayOnlyRecreateOfSkippedRoot_RefusedWithGuidanceRowStaysOpen 6  # 28s
+TestDoctorFixLines_AllHostileIDs_TypeableAndResolve 7  # 27s
+TestRelayClone_RecoveryWithTaskNumberCollision_StopsAndRetiresNothing 8  # 27s
+TestDepShow_HostileStoredFromID_NoControlBytes 4  # 26s
+TestRelayQuarantineCLI_Recreate_MakesTheTaskUnderANewID 1  # 26s
+TestRelayQuarantineCLI_Accept_KeepsContentUnappliedAndClearsDoctor 2  # 26s
+TestTitleOutput_JSONPaths_StayByteExact 5  # 25s
+TestWakeAgentScript_DefaultDrainBound_StopsAtTwenty 3  # 25s
+TestPushLoop_ManyHeldCreationsAndAWriter_PushStillCompletes 6  # 24s
+TestStale_HostileAgentID_JSONByteExact 7  # 24s
+TestStale_HostileAgentID_NoControlBytes 8  # 23s
+TestRelayClone_SkipFromEarlierTick_IsStillListedAndStopsStep1 4  # 23s

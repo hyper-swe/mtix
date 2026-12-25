@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -50,6 +51,8 @@ func prPackageReplica(t *testing.T, inventory []string) string {
 		require.NoError(t, err)
 		require.NoError(t, os.WriteFile(filepath.Join(root, "scripts", name), raw, 0o600))
 	}
+	// One test per cmd/mtix shard: up to nine names that differ in the last digit
+	// alone hash to neighboring shards, so none is empty.
 	shim := `#!/usr/bin/env bash
 set -eu
 case "$1" in
@@ -57,7 +60,7 @@ list) [ "$*" = 'list ./...' ] || exit 99; cat "$SHARD_TEST_LIST" ;;
 test)
   shift
   if [ "$1" = -race ] && [ "$2" = -list ]; then
-    printf 'TestCoverage1\nTestCoverage2\nTestCoverage3\nTestCoverage4\nTestCoverage5\nTestCoverage6\n'
+    for i in $(seq 1 ` + strconv.Itoa(cmdShardCount) + `); do echo "TestCoverage$i"; done
     exit 0
   fi
   for package in "$@"; do

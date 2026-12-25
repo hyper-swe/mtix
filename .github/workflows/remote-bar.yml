@@ -340,7 +340,7 @@ jobs:
 
   bar-cmd:
     needs: validate
-    # MTIX-112.17.24: the cmd/mtix tests in six deterministic shards (see
+    # MTIX-112.17.24: the cmd/mtix tests in eight deterministic shards (see
     # scripts/cmd-mtix-shards.sh), each with its own PostgreSQL service. Same
     # flags as test-race: -race, -count=1, 20m, nothing skipped.
     if: ${{ inputs.os != 'macos-latest' }}

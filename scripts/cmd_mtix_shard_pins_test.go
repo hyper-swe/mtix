@@ -140,5 +140,12 @@ func TestCmdMtixShards_ShardCountWording_IsConsistent(t *testing.T) {
 	require.NoError(t, err)
 	require.NotContains(t, string(bar), "three cmd/mtix shards")
 	require.NotContains(t, string(bar), "five cmd/mtix shards")
-	require.Contains(t, string(bar), "six cmd/mtix shards")
+	require.NotContains(t, string(bar), "six cmd/mtix shards")
+	require.Contains(t, string(bar), "eight cmd/mtix shards")
+	for path, want := range map[string]int{"../.github/workflows/ci.yml": 2, "../.github/workflows/remote-bar.yml": 1} {
+		workflow, err := os.ReadFile(path)
+		require.NoError(t, err)
+		require.NotContains(t, string(workflow), "six deterministic", path)
+		require.Equal(t, want, strings.Count(string(workflow), "eight deterministic"), path)
+	}
 }

@@ -122,7 +122,7 @@ jobs:
   test-go-cmd:
     # MTIX-112.17.22.1: the whole-package cmd/mtix race run took 19-21 minutes
     # of the 20m go test timeout on one job (PRs failed at ~20m51s). Its tests
-    # run in six deterministic hash shards per OS, using the same script and
+    # run in eight deterministic hash shards per OS, using the same script and
     # shard count as the PostgreSQL job and the remote bar's bar-cmd. Budget:
     # each shard job under 12 minutes wall (60 percent of the unchanged 20m
     # timeout). -race, -count=1 and the 20m timeout are unchanged; nothing is
@@ -302,9 +302,9 @@ jobs:
 
   test-go-postgres-cmd:
     # MTIX-112.17.24: cmd/mtix took 900-1200s of the 20m per-package budget in
-    # one pg job. Its tests are split into six deterministic shards by a
+    # one pg job. Its tests are split into eight deterministic shards by a
     # stable hash of the test name (scripts/cmd-mtix-shards.sh), per PostgreSQL
-    # version: 2 x 6 = 12 jobs, each with its own service container, so no two
+    # version: 2 x 8 = 16 jobs, each with its own service container, so no two
     # shards share a database. The guard fails unless every test is selected by
     # exactly one shard. -race, -count=1, -p 1 and the 20m timeout are
     # unchanged and nothing is skipped; each shard keeps -v.

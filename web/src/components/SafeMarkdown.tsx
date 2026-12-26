@@ -15,10 +15,13 @@ export interface SafeMarkdownProps {
   content: string;
   /** Additional CSS class. */
   className?: string;
+  /** Render images as links when false (ADR-008 section 6.4). Default true. */
+  images?: boolean;
+  decisionLinks?: boolean;
 }
 
-export function SafeMarkdown({ content, className = "" }: SafeMarkdownProps) {
-  const html = useMemo(() => markdownToHTML(content), [content]);
+export function SafeMarkdown({ content, className = "", images = true, decisionLinks = false }: SafeMarkdownProps) {
+  const html = useMemo(() => markdownToHTML(content, { images, decisionLinks }), [content, images, decisionLinks]);
 
   return (
     <div

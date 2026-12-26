@@ -397,10 +397,10 @@ func TestRouteAdminCommand_BackupWithServer_RoutesCorrectly(t *testing.T) {
 func TestRouteAdminCommand_GETEndpoint_UsesGET(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "GET", r.Method)
-		assert.Equal(t, "/admin/verify", r.URL.Path)
+		assert.Equal(t, "/admin/export", r.URL.Path)
 
 		w.WriteHeader(200)
-		_, _ = w.Write([]byte(`{"verified":true}`))
+		_, _ = w.Write([]byte(`{"node_count":0}`))
 	}))
 	defer srv.Close()
 
@@ -411,7 +411,7 @@ func TestRouteAdminCommand_GETEndpoint_UsesGET(t *testing.T) {
 		port = port*10 + int(ch-'0')
 	}
 
-	route := adminRoutes["verify"]
+	route := adminRoutes["export"]
 
 	oldStdout := os.Stdout
 	r, w, err := os.Pipe()
@@ -425,7 +425,7 @@ func TestRouteAdminCommand_GETEndpoint_UsesGET(t *testing.T) {
 	output, _ := io.ReadAll(r)
 
 	assert.NoError(t, resultErr)
-	assert.Contains(t, string(output), "verified")
+	assert.Contains(t, string(output), "node_count")
 }
 
 // TestRouteAdminCommand_ServerDown_ReturnsError verifies connection error.

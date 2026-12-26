@@ -4,8 +4,10 @@
 package http
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -73,25 +75,50 @@ func (s *Server) runGC(c *gin.Context) {
 	})
 }
 
-// runVerify handles POST /api/v1/admin/verify per FR-6.3.
-// Runs integrity diagnostics on the database.
+// runVerify handles POST /api/v1/admin/verify per FR-6.3. The optional field
+// id of the JSON body names one node; without it, or without a body, the whole
+// board is checked. A body must be one JSON object with no other field, and id
+// must be one string (readVerifyID). The answer is 200 whenever the check ran:
+// the body says what it found, and it is the report that `mtix verify --json`
+// prints (MTIX-368).
 func (s *Server) runVerify(c *gin.Context) {
-	report, err := s.adminSvc.Verify(c.Request.Context())
+	id, err := readVerifyID(c.Request.Body)
+	if err != nil {
+		HandleValidationError(c, "invalid request body: "+err.Error())
+		return
+	}
+	report, err := s.adminSvc.Verify(c.Request.Context(), id)
 	if err != nil {
 		HandleError(c, err)
 		return
 	}
-	result, uidReport := report.Status, report.UIDReport
+	c.JSON(http.StatusOK, report)
+}
 
-	body := gin.H{
-		"status":          result,
-		"integrity_check": result == "ok",
-		"uid_unique_ok":   uidReport == "",
+// readVerifyID returns the id of a verify request, "" for the whole board. The
+// body is empty, or exactly one JSON object with nothing but one id that is a
+// string. Everything else is refused: it could name a node that would silently
+// not be the one checked (MTIX-368).
+func readVerifyID(body io.Reader) (string, error) {
+	data, err := io.ReadAll(body)
+	if err != nil {
+		return "", err
 	}
-	if uidReport != "" {
-		body["uid_unique_recovery"] = uidReport
+	if len(bytes.Trim(data, " \t\r\n")) == 0 { // the white space of JSON
+		return "", nil
 	}
-	c.JSON(http.StatusOK, body)
+	if err := service.CheckVerifyJSON(data); err != nil {
+		return "", err
+	}
+	var req struct {
+		ID string `json:"id"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&req); err != nil {
+		return "", err
+	}
+	return req.ID, nil
 }
 
 // runBackup handles POST /api/v1/admin/backup per FR-6.3.

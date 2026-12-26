@@ -75,7 +75,7 @@ func TestAPIAdminService_VerifyBackupAndClose(t *testing.T) {
 	_, st, _ := newTestNodeService(t)
 	ctx := context.Background()
 	admin := service.NewAdminService(st)
-	report, err := admin.Verify(ctx)
+	report, err := admin.Verify(ctx, "")
 	require.NoError(t, err)
 	require.Equal(t, "ok", report.Status)
 	require.Empty(t, report.UIDReport)
@@ -84,7 +84,7 @@ func TestAPIAdminService_VerifyBackupAndClose(t *testing.T) {
 	require.True(t, backup.Verified)
 	require.Greater(t, backup.Size, int64(0))
 	require.NoError(t, admin.Close())
-	_, err = admin.Verify(ctx)
+	_, err = admin.Verify(ctx, "")
 	require.Error(t, err)
 }
 
@@ -176,7 +176,7 @@ func TestAPIAdminService_BackupFailureAndUIDDiagnosticFailure(t *testing.T) {
 	// the absent node table forces the second UID diagnostic to report failure.
 	_, err = st.WriteDB().ExecContext(ctx, `DROP TABLE nodes`)
 	require.NoError(t, err)
-	_, err = admin.Verify(ctx)
+	_, err = admin.Verify(ctx, "")
 	require.Error(t, err)
 }
 

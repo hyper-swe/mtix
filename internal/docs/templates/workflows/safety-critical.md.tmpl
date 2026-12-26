@@ -283,11 +283,12 @@ each CLI.
 7. **Verify equivalence:**
 
    ```bash
-   mtix verify --deep
+   mtix verify
    mtix sync status
    ```
 
-   `mtix verify --deep` recomputes content hashes for every node;
+   `mtix verify` recomputes the content hash of every node that is not
+   soft-deleted; only exit 0 means verified;
    `mtix sync status` confirms the local queue is drained.
 
 8. **Record the drill.** Capture elapsed time, anything that

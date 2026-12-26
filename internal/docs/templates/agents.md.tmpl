@@ -270,7 +270,7 @@ This is the baseline standard for all {{ .ProjectPrefix }} work, aligned with DO
 Comments use `mtix_annotate` with `id`, `text`, and `author`; set `to` only when addressing another agent. The CLI equivalents are `mtix annotate <id> "<text>" --to <agent>` and `mtix comment <id> "<text>" --to <agent>`; both land in that agent's inbox (only `comment` takes `--await-reply`).
 
 ### Data Inconsistency Detected
-1. Run `mtix verify` to check content hash integrity
+1. Run `mtix verify` to check content hash integrity; only exit 0 means verified
 2. Document the inconsistency via `mtix_annotate`
 3. Do NOT modify affected nodes
 4. Ask the user

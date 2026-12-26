@@ -191,7 +191,7 @@ type serviceLayerAdmin struct {
 	fail                  error
 }
 
-func (a *serviceLayerAdmin) Verify(context.Context) (*service.IntegrityReport, error) {
+func (a *serviceLayerAdmin) Verify(context.Context, string) (*service.IntegrityReport, error) {
 	a.verify++
 	return &service.IntegrityReport{Status: "ok"}, a.fail
 }

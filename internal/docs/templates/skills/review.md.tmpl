@@ -44,7 +44,7 @@ Use `mcp__mtix__mtix_search` (filters such as `status`, plus `query` words match
 
 ## Integrity Verification
 
-Run `mtix verify` to check content hash integrity across all nodes.
+Run `mtix verify` to check content hash integrity across all nodes. Only exit 0 means verified.
 
 - **Hash match:** Node data is intact since last write
 - **Hash mismatch:** Data corruption detected — escalate immediately. Do NOT modify corrupted nodes. Report the mismatch and the affected node IDs

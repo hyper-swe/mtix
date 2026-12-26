@@ -827,7 +827,7 @@ func TestAdminRoutes_CorrectHTTPMethods_Configured(t *testing.T) {
 		{"export", "GET"},
 		{"import", "POST"},
 		{"gc", "POST"},
-		{"verify", "GET"},
+		{"verify", "POST"},
 	}
 
 	for _, tt := range tests {
@@ -848,7 +848,7 @@ func TestAdminRoutes_CorrectPaths_Configured(t *testing.T) {
 		{"export", "/admin/export"},
 		{"import", "/admin/import"},
 		{"gc", "/admin/gc"},
-		{"verify", "/admin/verify"},
+		{"verify", "/api/v1/admin/verify"},
 	}
 
 	for _, tt := range tests {

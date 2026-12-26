@@ -20,7 +20,8 @@ const (
 
 	// exitCodeHardenPending: `mtix sync harden` has changes to make (dry
 	// run) or access remains after --apply (MTIX-95.1); the report was
-	// printed. The same code `mtix sync doctor` uses for failed checks.
+	// printed. The same code `mtix sync doctor` uses for failed checks, and
+	// `mtix verify` for a mismatch or a node it could not check (MTIX-368).
 	exitCodeHardenPending = 2
 
 	// exitCodeDiskFull: a write or backup was refused (pre-flight) or
@@ -100,7 +101,7 @@ func exitCodeForError(err error) int {
 		return exitCodeListenerDaemonHeld
 	case errors.Is(err, errListenerStillRunning):
 		return exitCodeListenerStillRunning
-	case errors.Is(err, errHardenPending), errors.Is(err, service.ErrDoctorChecksFailed):
+	case errors.Is(err, errHardenPending), errors.Is(err, service.ErrDoctorChecksFailed), errors.Is(err, errVerifyNotProven):
 		return exitCodeHardenPending
 	default:
 		return exitCodeGeneric

@@ -16,31 +16,11 @@ type BackupResult struct {
 	Verified bool
 }
 
-// IntegrityReport preserves the HTTP structural and UID diagnostics per FR-6.3.
-type IntegrityReport struct {
-	Status    string
-	UIDReport string
-}
-
 // AdminService owns backup, verification and lifecycle per FR-6.3/FR-7.1.
 type AdminService struct{ backend *sqlite.Store }
 
 // NewAdminService configures the admin service per FR-6.3.
 func NewAdminService(st *sqlite.Store) *AdminService { return &AdminService{backend: st} }
-
-// Verify performs the existing SQLite integrity and UID checks per FR-6.3.
-func (svc *AdminService) Verify(ctx context.Context) (*IntegrityReport, error) {
-	var status string
-	// Fixed SQLite structural diagnostic; no dynamic SQL.
-	if err := svc.backend.QueryRow(ctx, "PRAGMA integrity_check").Scan(&status); err != nil {
-		return nil, wrapAPIOperation("verify integrity", err)
-	}
-	report, err := svc.backend.DuplicateNodeUIDsReport(ctx)
-	if err != nil {
-		return nil, wrapAPIOperation("verify UID uniqueness", err)
-	}
-	return &IntegrityReport{Status: status, UIDReport: report}, nil
-}
 
 // Backup creates the existing verified backup per FR-6.3a.
 func (svc *AdminService) Backup(ctx context.Context, path string) (*BackupResult, error) {

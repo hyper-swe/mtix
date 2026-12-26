@@ -3212,6 +3212,21 @@ prints the fix. Use 'mtix -C <dir> url <id>' to target another project.
 **Usage:** `verify [id]`
 
 Verify content hash integrity
+
+Compare the stored content hash of every task, or of one task, with its content,
+and check that no two tasks share a uid. Without an id, SQLite's integrity_check
+runs as well. Content hashes of soft-deleted tasks are not checked.
+
+Exit codes: 0 everything was checked and matches; 1 the check could not run, or
+the task was not found; 2 a hash differs, a uid is shared, or a task has no
+stored hash and so could not be checked; 4 the database is damaged, also when
+that shows while one task is read. The report is printed first for 0 and 2, and
+for 4 when verify itself found the damage; when mtix refuses to open a damaged
+database, also exit 4, there is no report.
+
+Compare a task with a hash mismatch with a backup or the git history of
+.mtix/tasks.json first. Do not edit it to clear the mismatch: an edit stores a
+new hash over the changed text.
 ---
 
 <!-- END AUTO-GENERATED -->

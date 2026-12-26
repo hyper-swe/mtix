@@ -104,12 +104,15 @@ func emitBackfillTransition(ctx context.Context, tx *sql.Tx, n *model.Node, upda
 }
 
 // emitBackfillDependencies walks the dependencies table and emits one
-// link_dep event per row. Returns the emitted count.
+// link_dep event per edge between live nodes. Returns the emitted count.
 func emitBackfillDependencies(ctx context.Context, tx *sql.Tx) (int, error) {
 	rows, err := tx.QueryContext(ctx, `
-		SELECT from_id, to_id, dep_type, created_at, created_by
-		FROM dependencies
-		ORDER BY created_at ASC, from_id ASC, to_id ASC`)
+		SELECT d.from_id, d.to_id, d.dep_type, d.created_at, d.created_by
+		FROM dependencies d
+		JOIN nodes src ON src.id = d.from_id
+		JOIN nodes dst ON dst.id = d.to_id
+		WHERE src.deleted_at IS NULL AND dst.deleted_at IS NULL
+		ORDER BY d.created_at ASC, d.from_id ASC, d.to_id ASC`)
 	if err != nil {
 		return 0, fmt.Errorf("walk dependencies: %w", err)
 	}

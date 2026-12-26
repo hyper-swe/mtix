@@ -69,8 +69,8 @@ func (s *Store) BackfillDryRun(ctx context.Context) (BackfillResult, error) {
 	return s.countBackfillWork(ctx, s.readDB)
 }
 
-// Backfill synthesizes sync_events rows for every existing node,
-// annotation entry, and dependency in the local SQLite. Used by
+// Backfill synthesizes sync_events rows for live nodes, their
+// annotations, and dependencies between live nodes in the local SQLite. Used by
 // v0.1.x → v0.2.0-beta upgraders so their existing history flows to
 // the hub on the next push.
 //
@@ -162,11 +162,12 @@ func (s *Store) runBackfillInTx(ctx context.Context, tx *sql.Tx) (BackfillResult
 // emits.
 func collectBackfillNodes(ctx context.Context, tx *sql.Tx) ([]backfillNodeRow, error) {
 	rows, err := tx.QueryContext(ctx, `
-		SELECT id, parent_id, depth, seq, project, title, description,
+		SELECT id, (SELECT p.id FROM nodes p WHERE p.id = n.parent_id AND p.deleted_at IS NULL),
+		       depth, seq, project, title, description,
 		       prompt, acceptance, node_type, issue_type, priority,
 		       labels, status, assignee, creator, created_at, updated_at,
 		       weight, annotations, closed_at
-		FROM nodes
+		FROM nodes n
 		WHERE deleted_at IS NULL
 		ORDER BY created_at ASC, id ASC`)
 	if err != nil {
@@ -212,9 +213,8 @@ func collectBackfillNodes(ctx context.Context, tx *sql.Tx) ([]backfillNodeRow, e
 // would emit every root before any child and churn the ordering of
 // streams that were already correct.)
 //
-// A node whose parent is absent from the set is treated as a root — that
-// covers a live child under a soft-deleted parent, which the query's
-// deleted_at filter excludes. Anything left unemitted (only reachable via
+// A node whose parent is absent from the set is treated as a root.
+// Anything left unemitted (only reachable via
 // a parent_id cycle, which the schema should make impossible) is appended
 // in the original order rather than dropped: losing an event would be far
 // worse than emitting one out of order.
@@ -237,7 +237,7 @@ func topoOrderBackfillNodes(rows []backfillNodeRow) []backfillNodeRow {
 			continue
 		}
 		if _, ok := index[parent]; !ok {
-			// Parent not in this set (e.g. soft-deleted): treat as a root.
+			// Parent not in this set: treat as a root.
 			*ready = append(*ready, i)
 			continue
 		}
@@ -393,7 +393,10 @@ func (s *Store) countBackfillWork(ctx context.Context, db queryable) (BackfillRe
 
 	var depCount int
 	if depErr := db.QueryRowContext(ctx,
-		`SELECT count(*) FROM dependencies`,
+		`SELECT count(*) FROM dependencies d
+		JOIN nodes src ON src.id = d.from_id
+		JOIN nodes dst ON dst.id = d.to_id
+		WHERE src.deleted_at IS NULL AND dst.deleted_at IS NULL`,
 	).Scan(&depCount); depErr != nil {
 		return result, fmt.Errorf("count deps: %w", depErr)
 	}

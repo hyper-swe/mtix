@@ -85,7 +85,7 @@ describe("CreateNodeModal", () => {
       expect(api.createNode).toHaveBeenCalledWith(
         expect.objectContaining({
           title: "New Test Issue",
-          priority: 2,
+          priority: 3,
         }),
       );
     });
@@ -199,19 +199,30 @@ describe("CreateNodeModal", () => {
     });
   });
 
-  it("renders priority buttons with P2 selected by default", () => {
-    render(
-      <CreateNodeModal
-        isOpen={true}
-        onClose={vi.fn()}
-        onCreated={vi.fn()}
-      />,
-    );
+  it("offers only P1 through P5 and resets to P3 on reopen", () => {
+    const props = { onClose: vi.fn(), onCreated: vi.fn() };
+    const { rerender } = render(<CreateNodeModal {...props} isOpen />);
+    const buttons = screen.getAllByRole("button", { name: /^P\d+$/ });
+    expect(buttons.map((button) => button.textContent)).toEqual(["P1", "P2", "P3", "P4", "P5"]);
+    expect(screen.queryByTestId("priority-0")).not.toBeInTheDocument();
+    expect(screen.getByTestId("priority-3")).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByTestId("priority-1"));
+    expect(screen.getByTestId("priority-1")).toHaveAttribute("aria-pressed", "true");
+    rerender(<CreateNodeModal {...props} isOpen={false} />);
+    rerender(<CreateNodeModal {...props} isOpen />);
+    expect(screen.getByTestId("priority-3")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("priority-1")).toHaveAttribute("aria-pressed", "false");
+  });
 
-    // P2 should be selected (has accent background)
-    const p2 = screen.getByTestId("priority-2");
-    expect(p2).toBeInTheDocument();
-    expect(p2).toHaveTextContent("P2");
+  it.each([1, 2, 3, 4, 5])("sends P%i unchanged", async (priority) => {
+    const onCreated = vi.fn();
+    render(<CreateNodeModal isOpen onClose={vi.fn()} onCreated={onCreated} />);
+    fireEvent.change(screen.getByTestId("create-title"), { target: { value: "Priority test" } });
+    fireEvent.click(screen.getByRole("button", { name: `P${priority}` }));
+    fireEvent.click(screen.getByTestId("create-submit"));
+    await waitFor(() => expect(onCreated).toHaveBeenCalledOnce());
+    expect(api.createNode).toHaveBeenCalledOnce();
+    expect(api.createNode).toHaveBeenCalledWith(expect.objectContaining({ priority }));
   });
 
   it("pre-fills parent ID when provided", () => {

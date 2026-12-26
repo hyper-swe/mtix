@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **CI: `cmd/mtix` runs in eight test shards instead of six, with the forty slowest tests re-pinned (MTIX-272).**
+  A pull request now has 43 checks and a push to main 59.
+
 - **Fixed: a security fix (MTIX-405).**
 - **Changed: the Go toolchain (1.26.12) and `golang.org/x/net` (v0.64.0) were updated for upstream security fixes, and `golang.org/x/crypto` (v0.60.0), `sync` (v0.25.0), `sys` (v0.50.0) and `text` (v0.44.0) were updated along with them (MTIX-363).**
 - **Fixed: the relay publish latency guard compares like with like (MTIX-112.17.16.37.2.8, FR-21 §9).** `TestRelayPublish_MeetsTheLatencyTarget` measured the publisher against a frozen reference made before MTIX-289, so the publisher's framing-mark commit (`Store.MarkRelayFraming`, one extra synchronous=FULL commit per batch, durable before the append so a hub renumber cannot move a task the relay may carry) showed up as a paired-ratio floor of about 1.2 to 1.4. Folding the mark into the cursor commit would break that guarantee, so the publisher is unchanged and the benchmark reference now makes the same two commits (justification in `benchmarks/README.md`). Test-only change; no behaviour change. The 1.5 ratio limit and the seven-pair count are unchanged, and a new test counts the commits of both sides.

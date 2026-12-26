@@ -56,8 +56,15 @@ func TestResolveDecisionRef_FullShortAndPrefixIds_ResolveOrRefuse(t *testing.T) 
 	_, err = s.ResolveDecisionRef(t.Context(), "no-such-id")
 	require.ErrorIs(t, err, model.ErrNotFound)
 
-	b := raiseDecisionAs(t, s, "MTIX-1", "alice", "bob", "b", "")
-	require.Equal(t, a[:8], b[:8], "ids minted together share their time prefix")
+	// The first 8 characters of an id change every 65.536 seconds, so two new
+	// ids need not share them. The second request is seeded with one that does.
+	b := a[:8] + "-ffff-7fff-bfff-ffffffffffff"
+	_, err = db.ExecContext(t.Context(), `INSERT INTO decision_index(decision_id, short_id, asker, addressee, key, category, state, raised_at)
+		SELECT ?, 'd-ffffffff', asker, addressee, 'b', category, state, raised_at FROM decision_index WHERE decision_id = ?`, b, a)
+	require.NoError(t, err)
+	got, err = s.ResolveDecisionRef(t.Context(), b)
+	require.NoError(t, err)
+	require.Equal(t, b, got, "the second request is there under its own id")
 	_, err = s.ResolveDecisionRef(t.Context(), a[:8])
 	require.ErrorIs(t, err, sqlite.ErrDecisionAmbiguous)
 	require.ErrorIs(t, err, model.ErrInvalidInput)

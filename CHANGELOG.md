@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Fixed: the web interface uses the priorities 1 to 5 (MTIX-446, MTIX-180).** The create dialog offered 0 to 4 and started at 2. The server reads 0 as not given and stores 3, so the first, most urgent button made a medium task, and priority 5 could not be chosen. The dialog now offers P1 to P5 and starts at P3, the default of the server. The issue list had names of its own and showed priority 3 as Low; it now uses the same names as the task detail (Critical, High, Medium, Low, Background). A task that was stored as medium because of the old first button stays medium.
 - **CI: `cmd/mtix` runs in eight test shards instead of six, with the forty slowest tests re-pinned (MTIX-272).**
   A pull request now has 43 checks and a push to main 59.
 

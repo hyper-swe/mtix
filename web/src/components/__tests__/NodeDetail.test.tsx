@@ -1,5 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
+import { NodeListView } from "../NodeListView";
+import * as api from "../../api";
 import { NodeDetail } from "../NodeDetail";
 import type { Node, ContextEntry, Dependency } from "../../types";
 
@@ -85,7 +87,31 @@ const defaultProps = {
   onBulkAction: vi.fn(),
 };
 
+vi.mock("../../api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api")>()),
+  listNodes: vi.fn(),
+}));
+
 describe("NodeDetail", () => {
+  const priorities: [Node["priority"], string][] = [
+    [1, "Critical"],
+    [2, "High"],
+    [3, "Medium"],
+    [4, "Low"],
+    [5, "Background"],
+  ];
+
+  it.each(priorities)("names P%i as %s in list and detail", async (priority, name) => {
+    const node = makeNode({ priority });
+    vi.mocked(api.listNodes).mockResolvedValue({ nodes: [node], total: 1, has_more: false });
+    const list = render(<NodeListView onSelectNode={vi.fn()} />);
+    expect(await screen.findByText(node.title)).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name })).toBeInTheDocument();
+    list.unmount();
+    render(<NodeDetail {...defaultProps} node={node} />);
+    expect(screen.getByTestId("priority-badge").textContent).toBe(`P${priority} ${name}`);
+  });
+
   it("renders node header with ID and title", () => {
     render(<NodeDetail {...defaultProps} />);
 

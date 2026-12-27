@@ -4,7 +4,7 @@
  */
 
 import { useCallback, useEffect, useState } from "react";
-import type { Node } from "../types";
+import { PriorityLabel, type Node, type Priority } from "../types";
 import { StatusIcon } from "./StatusIcon";
 import { NodeID } from "./NodeID";
 import { progressPercent } from "../utils/progressPercent";
@@ -273,20 +273,10 @@ export function NodeListView({ onSelectNode }: NodeListViewProps) {
   );
 }
 
-function PriorityIndicator({ priority }: { priority: number }) {
-  const colors: Record<number, string> = {
-    0: "var(--color-status-blocked)",
-    1: "var(--color-status-invalidated)",
-    2: "var(--color-text-tertiary)",
-    3: "var(--color-text-tertiary)",
-    4: "var(--color-text-tertiary)",
-  };
-  const labels: Record<number, string> = {
-    0: "Urgent",
-    1: "High",
-    2: "Med",
-    3: "Low",
-    4: "None",
+function PriorityIndicator({ priority }: { priority: Priority }) {
+  const colors: Partial<Record<Priority, string>> = {
+    1: "var(--color-status-blocked)",
+    2: "var(--color-status-invalidated)",
   };
 
   return (
@@ -294,7 +284,7 @@ function PriorityIndicator({ priority }: { priority: number }) {
       className="text-[10px] font-medium"
       style={{ color: colors[priority] ?? "var(--color-text-tertiary)" }}
     >
-      {labels[priority] ?? `P${priority}`}
+      {PriorityLabel[priority] ?? `P${priority}`}
     </span>
   );
 }

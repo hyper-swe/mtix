@@ -10,6 +10,9 @@ import * as api from "../api";
 import { ALL_PROJECTS, useProjectOptional } from "../contexts/ProjectContext";
 import { projectFromId, isValidPrefix } from "../utils/nodeId";
 
+const priorities: readonly Priority[] = [1, 2, 3, 4, 5];
+const defaultPriority: Priority = 3;
+
 export interface CreateNodeModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -30,7 +33,7 @@ export function CreateNodeModal({
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [prompt, setPrompt] = useState("");
-  const [priority, setPriority] = useState<Priority>(2);
+  const [priority, setPriority] = useState<Priority>(defaultPriority);
   const [parentId, setParentId] = useState(defaultParentId ?? "");
   const [project, setProject] = useState(defaultProject);
   // When set, a new (unknown) project prefix is awaiting confirmation (D5).
@@ -50,7 +53,7 @@ export function CreateNodeModal({
       setTitle("");
       setDescription("");
       setPrompt("");
-      setPriority(2);
+      setPriority(defaultPriority);
       setParentId(defaultParentId ?? "");
       setProject(defaultProject);
       setPendingNewProject(null);
@@ -257,10 +260,11 @@ export function CreateNodeModal({
                 Priority
               </label>
               <div className="flex gap-1">
-                {([0, 1, 2, 3, 4] as Priority[]).map((p) => (
+                {priorities.map((p) => (
                   <button
                     key={p}
                     type="button"
+                    aria-pressed={priority === p}
                     onClick={() => setPriority(p)}
                     className="flex-1 py-1.5 text-xs font-medium rounded-sm cursor-pointer"
                     style={{

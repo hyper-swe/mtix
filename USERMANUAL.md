@@ -1909,7 +1909,7 @@ Press **`c`** or click the **New** button in the top bar to open the create moda
 - **Title** (required)
 - **Description** (optional)
 - **LLM Prompt** (optional)
-- **Priority** (P0–P4, default P2)
+- **Priority** (P1 Critical, P2 High, P3 Medium, P4 Low, P5 Background; default P3)
 - **Parent ID** (optional, e.g. `1.2` to create as a child)
 
 Press **Cmd+Enter** to submit or **Escape** to cancel.

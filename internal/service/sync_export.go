@@ -5,7 +5,6 @@ package service
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -161,30 +160,147 @@ func (s *SyncService) acquirePass(ctx context.Context, mtixDir string, protect b
 // releasePass frees the pass gate taken by acquirePass.
 func (s *SyncService) releasePass() { <-s.passGate() }
 
+// exportUnlockedAttempts is how many times a pass builds the board outside the
+// exclusive sync lock before it builds under the lock. Each rebuild means a
+// write landed during the unlocked build; after that many, the board is busy
+// and the pass takes the lock first, which is always correct (MTIX-130.20.5).
+const exportUnlockedAttempts = 3
+
+// exportRun is the fixed input of one export pass.
+type exportRun struct {
+	dir     string
+	protect bool
+	mode    contendedMode
+	start   time.Time
+}
+
+// exportAttemptState is what one attempt builds before it takes the sync lock.
+type exportAttemptState struct {
+	cutoff  int64
+	snapErr error
+	prep    *preparedExport
+}
+
+// publishOutcome is how one locked publication step ended.
+type publishOutcome int
+
+const (
+	// outcomeNotPublished: nothing was written (guard refusal); err says why or is nil.
+	outcomeNotPublished publishOutcome = iota
+	// outcomePublished: tasks.json holds the prepared board.
+	outcomePublished
+	// outcomeStale: a write landed during the unlocked build; build again.
+	outcomeStale
+)
+
+// exportWithFileLock builds the board snapshot and its bytes OUTSIDE the
+// exclusive sync lock, then takes that lock only to re-check the change token,
+// compare-and-rename tasks.json and write the hashes (MTIX-130.20.5). One pass
+// at a time runs between the request snapshot and its retirement, so a second
+// process holds the pass lock (data/export-pass.lock) instead of sync.lock
+// while the first marshals; import, pull and every other sync.lock user are
+// not blocked. A write during the unlocked build moves the token, so the build
+// is discarded and redone: no update is lost. After exportUnlockedAttempts the
+// build is done under the sync lock, as it always was. Legacy request files are
+// migrated under the sync lock only, so a pass with any builds locked.
 func (s *SyncService) exportWithFileLock(ctx context.Context, mtixDir string, protect bool, mode contendedMode) (bool, error) {
-	start := s.clock()
-	lockFile, lockErr := s.acquireExportLock(ctx, mtixDir, mode)
-	if lockErr != nil {
+	run := exportRun{dir: mtixDir, protect: protect, mode: mode, start: s.clock()}
+	passLock, err := s.acquireExportPassLock(ctx, mtixDir, mode)
+	if err != nil {
 		// A skipped pass reports why: an explicit rewrite returns
 		// ErrExportLockBusy (MTIX-342), an automatic pass logs the warning,
 		// which promises a retry, so a durable request backs it.
-		return false, s.skippedExportLock(mtixDir, mode, lockErr)
+		return false, s.skippedExportLock(mtixDir, mode, err)
 	}
-	defer s.releaseLock(lockFile)
-	if protect {
-		if blocked, err := s.keepPulledBoardUnderLock(ctx, mtixDir); blocked || err != nil {
-			return false, err
+	defer s.releaseLock(passLock)
+	legacy, legacyErr := legacyExportRequests(mtixDir)
+	buildLocked := s.buildUnderExportLock || legacyErr != nil || len(legacy) > 0
+	if !buildLocked {
+		if skipped, probeErr := s.probeSyncLock(ctx, run); skipped {
+			return false, probeErr
 		}
 	}
-	cutoff, snapshotErr := s.snapshotPendingExport(ctx, mtixDir)
-	if err := s.publishExport(ctx, mtixDir, start, protect); err != nil {
-		return false, errors.Join(snapshotErr, err)
+	for attempt := 0; ; attempt++ {
+		done, completed, err := s.exportAttempt(ctx, run, buildLocked || attempt >= exportUnlockedAttempts)
+		if done {
+			return completed, err
+		}
+	}
+}
+
+// probeSyncLock takes and frees the sync lock once, before any whole-board
+// work: a busy lock skips the pass exactly as it did before the build moved
+// out of the lock (MTIX-130.19), without building a board nobody can publish.
+func (s *SyncService) probeSyncLock(ctx context.Context, run exportRun) (bool, error) {
+	probe, err := s.acquireExportLock(ctx, run.dir, run.mode)
+	if err != nil {
+		return true, s.skippedExportLock(run.dir, run.mode, err)
+	}
+	s.releaseLock(probe)
+	return false, nil
+}
+
+// exportAttempt is one pass. done is false only when the unlocked build went
+// stale and the caller must try again (the sync lock is released by then).
+func (s *SyncService) exportAttempt(ctx context.Context, run exportRun, buildLocked bool) (done, completed bool, err error) {
+	st := &exportAttemptState{}
+	if !buildLocked {
+		if buildErr := s.buildExport(ctx, run, st); buildErr != nil {
+			return true, false, buildErr
+		}
+	}
+	outcome, err := s.publishLocked(ctx, run, st, buildLocked)
+	switch {
+	case err != nil:
+		return true, false, errors.Join(st.snapErr, err)
+	case outcome == outcomeStale:
+		return false, false, nil
+	case outcome == outcomeNotPublished:
+		return true, false, nil
 	}
 	// An unreadable request snapshot cannot authorize deleting any requests.
-	if snapshotErr != nil {
-		return true, snapshotErr
+	if st.snapErr != nil {
+		return true, true, st.snapErr
 	}
-	return true, s.retireExportSnapshot(ctx, cutoff)
+	return true, true, s.retireExportSnapshot(ctx, st.cutoff)
+}
+
+// buildExport takes the request cutoff, then builds the publication, with no
+// sync lock held: the pass lock keeps every other pass out of the snapshot.
+func (s *SyncService) buildExport(ctx context.Context, run exportRun, st *exportAttemptState) error {
+	st.cutoff, st.snapErr = s.snapshotPendingExport(ctx, run.dir)
+	prep, err := s.prepareExport(ctx, run.dir, run.protect)
+	if err != nil {
+		return errors.Join(st.snapErr, err)
+	}
+	st.prep = prep
+	return nil
+}
+
+// publishLocked holds the sync lock for the compare-and-rename only: the
+// pulled-board guard, the token re-check and the publication itself.
+func (s *SyncService) publishLocked(ctx context.Context, run exportRun, st *exportAttemptState, buildLocked bool) (publishOutcome, error) {
+	lockFile, lockErr := s.acquireExportLock(ctx, run.dir, run.mode)
+	if lockErr != nil {
+		return outcomeNotPublished, s.skippedExportLock(run.dir, run.mode, lockErr)
+	}
+	defer s.releaseLock(lockFile)
+	if run.protect {
+		if blocked, err := s.keepPulledBoardUnderLock(ctx, run.dir); blocked || err != nil {
+			return outcomeNotPublished, err
+		}
+	}
+	if buildLocked {
+		if err := s.buildExport(ctx, run, st); err != nil {
+			return outcomeNotPublished, err
+		}
+	} else if !s.preparedIsCurrent(ctx, run.dir, st.prep) {
+		return outcomeStale, nil
+	}
+	if err := s.commitExport(ctx, run.dir, st.prep, run.start); err != nil {
+		return outcomeNotPublished, err
+	}
+	return outcomePublished, nil
 }
 
 func (s *SyncService) retireExportSnapshot(ctx context.Context, cutoff int64) error {
@@ -217,84 +333,24 @@ func (s *SyncService) marshalBoard(data *sqlite.ExportData) ([]byte, error) {
 // publishExport writes the board to tasks.json (FR-15.3). An automatic export
 // of an unchanged board serializes nothing and keeps the published bytes, so
 // it no longer reports marshal errors; a changed board is serialized once and
-// a marshal error is returned wrapped with nothing written (MTIX-130.20).
+// a marshal error is returned wrapped with nothing written (MTIX-130.20). It
+// is prepareExport then commitExport, both run by the caller's own lock
+// discipline (exportWithFileLock splits them around the lock, MTIX-130.20.5).
 func (s *SyncService) publishExport(ctx context.Context, mtixDir string, start time.Time, automatic bool) error {
-	tasksPath := filepath.Join(mtixDir, "tasks.json")
-
-	// MTIX-130.20.2: read the change token BEFORE the export, and skip every
-	// piece of whole-board work when nothing exported changed since the last
-	// publication. Any doubt falls through to the full pass below.
-	token := s.readExportToken(ctx)
-	if automatic && s.unchangedSincePublication(ctx, mtixDir, token) {
-		s.logger.Debug("sync_export_skipped_unchanged", "event", "sync_export_skipped_unchanged")
-		return nil
-	}
-
-	// Step 1: Export current DB state.
-	exportData, err := s.readBoard(ctx)
-	if err != nil {
-		return fmt.Errorf("export for auto-export: %w", err)
-	}
-
-	// FR-15.3 (MTIX-150): elapsed time alone is not a board change. Keep
-	// exact published bytes while completing the same durability bookkeeping.
-	if automatic {
-		// Stat before the read: the recorded stat then never describes a file newer than its bytes.
-		// #nosec G703 -- fixed tasks.json under the caller-selected local project.
-		statBefore, _ := os.Stat(tasksPath)
-		published, matchErr := matchingPublishedExportWith(s.publishedReader(), tasksPath, exportData)
-		if matchErr != nil {
-			return matchErr
-		}
-		if published != nil {
-			return s.recordUnchangedExport(ctx, mtixDir, published, exportData, publicationStamp{token: token, info: statBefore})
-		}
-	}
-
-	// Step 2: Marshal to indented JSON for readability and determinism,
-	// after the unchanged check so a board that keeps its bytes is never
-	// serialized under the exclusive lock (MTIX-130.20).
-	jsonBytes, err := s.marshalBoard(exportData)
-	if err != nil {
-		return fmt.Errorf("marshal export data: %w", err)
-	}
-
-	// Step 3: Atomic write via temp file + rename per FR-15.3c.
-	info, err := writeFileAtomicallyInfo(tasksPath, jsonBytes)
+	prep, err := s.prepareExport(ctx, mtixDir, automatic)
 	if err != nil {
 		return err
 	}
-
-	// Step 4: Update file hash per FR-15.3d.
-	fileHash := fmt.Sprintf("%x", sha256.Sum256(jsonBytes))
-	dbHash, err := s.publishExportHashes(ctx, mtixDir, fileHash, exportData)
-	if err != nil {
-		return err
-	}
-
-	if err := syncExportPublicationWithSync(mtixDir, s.syncDirectory); err != nil {
-		return err
-	}
-	// The stat is of the final path, after the rename and the directory sync.
-	s.recordPublication(ctx, publicationStamp{token: token, fileHash: fileHash, dbHash: dbHash, info: finalPublishedStat(tasksPath, info, fileHash)})
-	elapsed := time.Since(start)
-	s.logger.Debug("sync_export_completed",
-		"event", "sync_export_completed",
-		"file_hash", fileHash,
-		"node_count", exportData.NodeCount,
-		"file_size", len(jsonBytes),
-		"duration_ms", elapsed.Milliseconds())
-
-	return nil
+	return s.commitExport(ctx, mtixDir, prep, start)
 }
 
-// publishExportHashes records the baseline from the exact published snapshot,
-// never a second export that could include a later writer commit.
-func (s *SyncService) publishExportHashes(ctx context.Context, mtixDir, fileHash string, data *sqlite.ExportData) (string, error) {
+// writeExportHashes writes the file hash, last_export_hash and DB hash of a
+// publication whose hashes were computed before the lock was taken.
+func (s *SyncService) writeExportHashes(ctx context.Context, mtixDir, fileHash, dbHash string) error {
 	hashPath := filepath.Join(mtixDir, "data", "sync.sha256")
 	dbHashPath := filepath.Join(mtixDir, "data", "sync-db.sha256")
 	if err := s.writeHashFile(hashPath, fileHash); err != nil {
-		return "", err
+		return err
 	}
 
 	// Step 4b: Store export hash in meta table for redundant import detection.
@@ -303,20 +359,15 @@ func (s *SyncService) publishExportHashes(ctx context.Context, mtixDir, fileHash
 		"INSERT OR REPLACE INTO meta (key, value) VALUES ('last_export_hash', ?)",
 		fileHash,
 	); metaErr != nil {
-		return "", fmt.Errorf("write last_export_hash to meta: %w", metaErr)
+		return fmt.Errorf("write last_export_hash to meta: %w", metaErr)
 	}
 
 	// Step 5: Update DB hash for conflict detection per FR-15.2h.
-	dbHash, hashErr := exportHash(data, formCurrent)
-	if hashErr != nil {
-		return "", fmt.Errorf("db hash after auto-export: %w", hashErr)
-	}
 	// #nosec G703 -- dbHashPath is fixed data/sync-db.sha256 under the caller-selected local project; exported content supplies only hash bytes.
 	if err := os.WriteFile(dbHashPath, []byte(dbHash), 0644); err != nil {
-		return "", fmt.Errorf("write db hash: %w", err)
+		return fmt.Errorf("write db hash: %w", err)
 	}
-
-	return dbHash, nil
+	return nil
 }
 
 // readBoard exports the whole board through the injectable seam.

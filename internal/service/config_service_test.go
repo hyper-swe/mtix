@@ -271,7 +271,7 @@ func TestConfig_SessionTimeout_WithCustomValue(t *testing.T) {
 func TestConfig_ValidConfigKeys_ReturnsWorkspaceAndHostKeys(t *testing.T) {
 	keys := service.ValidConfigKeys()
 
-	assert.Len(t, keys, 59, "should return exactly 47 workspace and 12 host-local config keys (wake.confirm_window, MTIX-112.40.6; daemon.log.max_size and daemon.log.keep, MTIX-259.2)")
+	assert.Len(t, keys, 66, "should return exactly 54 workspace (decisions.* x6 and the require_link pattern, MTIX-219.15) and 12 host-local config keys (wake.confirm_window, MTIX-112.40.6; daemon.log.max_size and daemon.log.keep, MTIX-259.2)")
 
 	// Verify sorted order.
 	for i := 1; i < len(keys); i++ {

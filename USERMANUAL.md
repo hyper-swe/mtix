@@ -1785,6 +1785,13 @@ runs this program for you. Whether a Stop hook re-arms the waiter after a wake-d
 | `session.timeout` | `4h` | Max session duration before auto-end |
 | `daemon.log.max_size` | `10MiB` | Size at which the daemon's own log `.mtix/logs/daemon.log` rotates: bytes, or a number with a `KiB`, `MiB` or `GiB` suffix, from 64KiB to 1GiB. Restart the daemon to apply |
 | `daemon.log.keep` | `5` | Rotated daemon log files kept (1 to 100). The daemon log never exceeds max_size x (keep+1) |
+| `decisions.answer_as` | (unset) | Author id this host writes decision answers as. Unset uses `author_id` |
+| `decisions.require_link.<category>` | (unset) | Link kind (`review`, `pr`, `ci`, `doc`, `ticket`, `other`) a raise in that category must carry, else `LINK_REQUIRED`. Category: 1 to 64 lowercase letters, digits, `-`, `_` |
+| `decisions.awaiting_outcome_days` | `3` | Days after an answer before doctor `decisions.awaiting-outcome` lists the card (1 to 3650) |
+| `decisions.max_refusals` | (unset) | Refusal count at which a card is flagged `needs_user` and the asker stops retrying on its own (1 to 1000000) |
+| `decisions.raise_per_hour` | (unset) | Raises allowed per hour; over it, a raise returns `RATE_LIMITED`. Unset means no limit |
+| `decisions.legacy_window` | `14` | Days before a legacy entry leaves the decisions view (1 to 3650) |
+| `decisions.show_legacy` | `true` | Show the legacy section in the decisions view |
 | `data.soft_delete_retention` | `720h` (30 days) | Time before soft-deleted nodes are purged |
 | `sync.keep_roles` | (none) | Comma-separated hub roles that `mtix sync harden` leaves with their access (see "Hub privileges"); PUBLIC, data-API and `pg_` roles are refused. Setting it turns on strict mode: the doctor's `hub-privileges` check then fails, instead of warning, whenever `mtix sync harden` would report a finding, or when the check cannot run |
 | `sync.hub_contact` | `activity` | When `mtix daemon` contacts the hub: `activity`, `interval:<duration>` (at least 1s) or `manual`. A board created before this key keeps contacting the hub at the daemon's own `--interval` until you set it; `mtix config get sync.hub_contact` shows that. |

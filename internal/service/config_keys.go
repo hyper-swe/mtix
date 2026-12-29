@@ -66,6 +66,14 @@ var validConfigKeys = map[string]bool{
 	"ui.default_depth":             true,
 	"ui.collapse_done":             true,
 	"ui.theme":                     true,
+
+	// MTIX-219.15 (ADR-008): local decisions view settings.
+	DecisionsAnswerAsKey:            true,
+	DecisionsAwaitingOutcomeDaysKey: true,
+	DecisionsMaxRefusalsKey:         true,
+	DecisionsRaisePerHourKey:        true,
+	DecisionsLegacyWindowKey:        true,
+	DecisionsShowLegacyKey:          true,
 }
 
 // valueValidators check a value before it is stored, for keys where a
@@ -123,8 +131,14 @@ var valueValidators = map[string]func(string) error{
 		_, err := ParseDaemonLogKeep(v)
 		return err
 	},
-	"history.export":               validateHistoryExport,     // MTIX-95.31.19.5
-	"history.max_entries_per_task": validateHistoryMaxEntries, // MTIX-95.31.19.4
+	DecisionsAnswerAsKey:            validateDecisionsAnswerAs,
+	DecisionsAwaitingOutcomeDaysKey: validateDecisionsPositive(DecisionsAwaitingOutcomeDaysKey, MaxDecisionsDays, false),
+	DecisionsMaxRefusalsKey:         validateDecisionsPositive(DecisionsMaxRefusalsKey, MaxDecisionsCount, true),
+	DecisionsRaisePerHourKey:        validateDecisionsPositive(DecisionsRaisePerHourKey, MaxDecisionsCount, true),
+	DecisionsLegacyWindowKey:        validateDecisionsPositive(DecisionsLegacyWindowKey, MaxDecisionsDays, false),
+	DecisionsShowLegacyKey:          validateDecisionsShowLegacy,
+	"history.export":                validateHistoryExport,     // MTIX-95.31.19.5
+	"history.max_entries_per_task":  validateHistoryMaxEntries, // MTIX-95.31.19.4
 }
 
 // serverRestartKeys are keys that affect a running server and require restart.
@@ -202,10 +216,16 @@ var configDefaults = map[string]string{
 	// MTIX-259.2: the daemon's own log is capped at max_size x (keep+1) =
 	// 60 MiB. Liberal beta defaults; the values equal
 	// DefaultDaemonLogMaxSize and DefaultDaemonLogKeep (asserted by test).
-	"daemon.log.max_size": "10MiB",
-	"daemon.log.keep":     "5",
-	"progress.weighted":   "false",
-	"ui.default_depth":    "3",
-	"ui.collapse_done":    "false",
-	"ui.theme":            "system",
+	"daemon.log.max_size":           "10MiB",
+	"daemon.log.keep":               "5",
+	DecisionsAnswerAsKey:            "",
+	DecisionsAwaitingOutcomeDaysKey: "3",
+	DecisionsMaxRefusalsKey:         "",
+	DecisionsRaisePerHourKey:        "",
+	DecisionsLegacyWindowKey:        "14",
+	DecisionsShowLegacyKey:          "true",
+	"progress.weighted":             "false",
+	"ui.default_depth":              "3",
+	"ui.collapse_done":              "false",
+	"ui.theme":                      "system",
 }

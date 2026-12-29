@@ -140,7 +140,9 @@ func ignoredWorkspaceKey(key string) bool {
 	return strings.HasPrefix(key, "wake.") || key == "inbox.strict_board_identity"
 }
 
-func validConfigKey(key string) bool { return validConfigKeys[key] || model.IsWakeSetting(key) }
+func validConfigKey(key string) bool {
+	return validConfigKeys[key] || isDecisionsRequireLinkKey(key) || model.IsWakeSetting(key)
+}
 
 // WakeAgentSettings returns effective values for all configured agent overrides.
 func (cs *ConfigService) WakeAgentSettings() (map[string]map[string]model.WakeSetting, error) {

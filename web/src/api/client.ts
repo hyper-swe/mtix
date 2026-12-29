@@ -34,6 +34,9 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     "X-Requested-With": "mtix",
   };
 
+  if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
+    headers["X-Agent-ID"] = "web-user";
+  }
   if (body !== undefined) {
     headers["Content-Type"] = "application/json";
   }

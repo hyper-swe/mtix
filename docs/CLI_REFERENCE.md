@@ -1925,9 +1925,9 @@ See 'mtix sync init --help' and 'mtix sync clone --help'.
 
 Synthesize sync_events from existing nodes (v0.1.x → v0.2.0-beta upgraders)
 
-Walk the canonical nodes, annotations, and dependencies tables and emit
-sync_events rows so the next 'mtix sync push' populates the hub with
-the full project history.
+Emit sync events for live tasks, their annotations, and dependencies between
+live tasks. A live child of a soft-deleted parent keeps its ID and is emitted
+without a parent. The next 'mtix sync push' sends these events to the hub.
 
 Use this command ONCE per project, after upgrading from v0.1.x to
 v0.2.0-beta. Existing teammates run 'mtix sync clone' against the

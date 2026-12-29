@@ -47,6 +47,8 @@ export interface NodeDetailProps {
   dependencies: Dependency[];
   /** Update node title. */
   onUpdateTitle: (title: string) => void;
+  /** The server's words for a failed status change. */
+  actionError?: string | null;
   /** Update node status. */
   onStatusChange: (status: Status) => void;
   /** Save prompt. */
@@ -77,6 +79,7 @@ export function NodeDetail({
   activityLoading = false,
   dependencies,
   onUpdateTitle,
+  actionError,
   onStatusChange,
   onSavePrompt,
   onSaveAndRerun,
@@ -164,6 +167,7 @@ export function NodeDetail({
         className="p-4 border-b"
         style={{ borderColor: "var(--color-border)" }}
       >
+        {actionError && <p role="alert" className="text-sm break-words">{actionError}</p>}
         {/* Node ID */}
         <NodeID
           id={node.id}

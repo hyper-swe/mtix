@@ -17,10 +17,25 @@ export class ApiError extends Error {
   constructor(
     public readonly status: number,
     message: string,
+    public readonly code?: string,
+    public readonly redirected = false,
   ) {
     super(message);
     this.name = "ApiError";
   }
+}
+
+// Only these server responses establish that the write did not take effect.
+const refusals = new Map<number, string[]>([
+  [400, ["INVALID_INPUT"]],
+  [404, ["NOT_FOUND"]],
+  [409, ["CONFLICT", "STALE_EDIT", "INVALID_TRANSITION", "ALREADY_CLAIMED",
+    "NODE_BLOCKED", "STILL_DEFERRED", "AGENT_STILL_ACTIVE", "CYCLE_DETECTED"]],
+  [413, ["TOO_LARGE"]],
+]);
+
+export function isWriteRefusal(error: ApiError): boolean {
+  return !error.redirected && refusals.get(error.status)?.includes(error.code ?? "") === true;
 }
 
 /**
@@ -49,11 +64,12 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   });
 
   if (!response.ok) {
-    const errorBody = await response.json().catch(() => ({}));
-    const message =
-      (errorBody as { error?: string }).error ??
-      `Request failed with status ${response.status}`;
-    throw new ApiError(response.status, message);
+    const data = await response.json().catch(() => null);
+    const detail = data?.error ?? data;
+    const code = typeof detail?.code === "string" && /^[A-Z][A-Z0-9_]*$/.test(detail.code)
+      ? detail.code : undefined;
+    const message = typeof detail === "string" ? detail : detail?.message;
+    throw new ApiError(response.status, typeof message === "string" ? message : `Request failed with status ${response.status}`, code, response.redirected);
   }
 
   // Handle 204 No Content.

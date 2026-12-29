@@ -11,7 +11,7 @@ import type { Status } from "../types";
 /** Valid status transitions per FR-3.5 state machine. */
 const TRANSITIONS: Record<Status, Status[]> = {
   open: ["in_progress", "deferred", "cancelled"],
-  in_progress: ["done", "blocked", "deferred", "cancelled"],
+  in_progress: ["done", "deferred", "cancelled"],
   blocked: ["in_progress", "open", "cancelled"],
   done: ["open"],
   deferred: ["open", "cancelled"],

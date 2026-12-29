@@ -7,6 +7,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { Node, ContextEntry, ActivityEntry, Dependency } from "../types";
 import { NodeDetail } from "./NodeDetail";
 import * as api from "../api";
+import { ApiError, isWriteRefusal } from "../api/client";
 import type { useNodeStore } from "../hooks/useNodeStore";
 
 interface NodeDetailViewProps {
@@ -15,7 +16,17 @@ interface NodeDetailViewProps {
   onNavigate: (nodeId: string) => void;
 }
 
-export function NodeDetailView({ nodeId, nodeStore, onNavigate }: NodeDetailViewProps) {
+/** The server's words for a failed request, shown as text. */
+function words(error: unknown) {
+  if (error instanceof Error && !(error instanceof TypeError) && error.message) return error.message;
+  return "no answer from the server";
+}
+
+export function NodeDetailView(props: NodeDetailViewProps) {
+  return <TaskView key={props.nodeId} {...props} />;
+}
+
+function TaskView({ nodeId, nodeStore, onNavigate }: NodeDetailViewProps) {
   const [node, setNode] = useState<Node | null>(null);
   const [children, setChildren] = useState<Node[]>([]);
   const [contextChain] = useState<ContextEntry[]>([]);
@@ -25,6 +36,7 @@ export function NodeDetailView({ nodeId, nodeStore, onNavigate }: NodeDetailView
   const [activityLoading, setActivityLoading] = useState(false);
   const [dependencies, setDependencies] = useState<Dependency[]>([]);
   const [loading, setLoading] = useState(true);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const loadNode = useCallback(async () => {
@@ -90,15 +102,19 @@ export function NodeDetailView({ nodeId, nodeStore, onNavigate }: NodeDetailView
       };
       const action = actionMap[status];
       if (!action) return;
+      setActionError(null);
 
       try {
         const body: Record<string, unknown> = {};
         if (action === "cancel") body.reason = "Cancelled via UI";
-        if (action === "claim") body.agent = "web-user";
         await api.transitionNode(nodeId, action, body);
         await loadNode();
-      } catch {
-        // Silently fail — could show toast.
+      } catch (err) {
+        if (err instanceof ApiError && isWriteRefusal(err)) {
+          setActionError(`Status not changed: ${words(err)}`);
+        } else {
+          setActionError("It is unknown whether the status was saved. Refresh before trying again.");
+        }
       }
     },
     [node, nodeId, loadNode],
@@ -212,6 +228,7 @@ export function NodeDetailView({ nodeId, nodeStore, onNavigate }: NodeDetailView
       activityLoading={activityLoading}
       dependencies={dependencies}
       onUpdateTitle={handleUpdateTitle}
+      actionError={actionError}
       onStatusChange={handleStatusChange}
       onSavePrompt={handleSavePrompt}
       onSaveAndRerun={handleSaveAndRerun}

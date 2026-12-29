@@ -13,6 +13,16 @@ on:
 permissions:
   contents: read
 
+# MTIX-332: a new commit on a pull request cancels that pull request's
+# superseded run, so stacked runs do not saturate the shared hosted runner
+# pool. Every other run (a push to main, the nightly schedule) gets its own
+# group from the run id, so it is never cancelled and never queued behind or
+# replaced by another run: GitHub keeps one pending run per group, so a shared
+# ref group would drop main commits.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test-go-shards:
     name: test-go-shard (${{ matrix.os }}, ${{ matrix.shard }})

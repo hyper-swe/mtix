@@ -7,6 +7,10 @@ on:
 
 permissions: {}
 
+# MTIX-332: deliberately no concurrency group. A release run is never
+# cancelled or replaced by a newer one: each tag is its own release, and even a
+# group with cancel-in-progress false drops an older pending run.
+
 jobs:
   preflight:
     runs-on: ubuntu-22.04

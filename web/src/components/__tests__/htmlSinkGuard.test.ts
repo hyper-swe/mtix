@@ -60,9 +60,18 @@ describe("web UI HTML sinks", () => {
 
   it("builds no element URL from a runtime value", () => {
     // JSX expression values for URL-bearing attributes, for example href={x}
-    // or src={`${x}`}. Audited list: empty, no such attribute exists today.
-    const jsxUrl = /\s(?:href|src|srcSet|action|formAction|xlinkHref|xlink:href|poster)=\{/;
-    expect(filesMatching(jsxUrl)).toEqual([]);
+    // or src={`${x}`}. Audited list: the decision view's link list, whose href
+    // only ever comes from safeLink in decisions/format.ts.
+    const path = "decisions/LinksList.tsx";
+    const checked = (name: string, text: string) => {
+      const rest = name === path ? text.replace("<a href={safe.href}", "<a") : text;
+      return !/\s(?:href|src|srcSet|action|formAction|xlinkHref|xlink:href|poster)\s*=\s*\{/.test(rest);
+    };
+    expect(production.filter(([name, text]) => !checked(name, text))).toEqual([]);
+    const audited = sources["/src/" + path] ?? "";
+    expect(audited).toContain("<a href={safe.href}");
+    expect(checked(path, audited + "<a href={other}/>")).toBe(false);
+    expect(checked(path, audited + "<a href={safe.href}/>")).toBe(false);
     // Spread props can smuggle the same attributes in.
     expect(filesMatching(/<(?:a|img|iframe|form|object|embed|area|base|link|source|video|audio|button|input)\b[^>]*\{\s*\.\.\./)).toEqual([]);
     // DOM property writes and navigation APIs.
@@ -77,7 +86,7 @@ describe("web UI HTML sinks", () => {
   it("allows only audited consumers of SafeMarkdown", () => {
     // Any string naming the module: static import, re-export, import() or require().
     const consumers = filesMatching(/["'][^"']*\/SafeMarkdown(?:\.tsx)?["']/i);
-    expect(consumers).toEqual(["components/ActivityEntryRow.tsx"]);
+    expect(consumers).toEqual(["components/ActivityEntryRow.tsx", "decisions/CardDetail.tsx"]);
   });
 
   it("allows only SafeMarkdown to import the markdown engine", () => {

@@ -4,13 +4,18 @@
  */
 
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
+import { useDecisionNavigation } from "../decisions/useDecisionNavigation";
 import { isValidNodeId } from "../utils/nodeId";
 import { deselectedPath, parseTicketLocation, ticketPath, type TicketLocation } from "../utils/ticketLocation";
 
 /** Available views in the main content area. */
-export type ViewType = "all-issues" | "node-detail" | "dashboard" | "stale" | "agents" | "kanban";
+export type ViewType = "all-issues" | "node-detail" | "dashboard" | "stale" | "agents" | "kanban" | "decisions";
 
 interface NavigationState {
+  decisionWindow?: import("../decisions/pageBinding").ViewWindow;
+  decisionsAvailable?: boolean;
+  decisionCount?: number;
+  setDecisionCount?: (count: number) => void;
   /** Current active view. */
   view: ViewType;
   /** Currently selected node ID (for node-detail view). */
@@ -27,10 +32,17 @@ interface NavigationState {
 
 const NavigationContext = createContext<NavigationState | null>(null);
 
+function locationView(loc: TicketLocation): ViewType {
+  if (loc.kind !== "none") return "node-detail";
+  return window.location.pathname === "/decisions" ? "decisions" : "all-issues";
+}
+
 export function NavigationProvider({ children }: { children: React.ReactNode }) {
   const [loc, setLoc] = useState<TicketLocation>(() =>
     parseTicketLocation(window.location.pathname, window.location.search));
-  const [view, setView] = useState<ViewType>(() => (loc.kind === "none" ? "all-issues" : "node-detail"));
+  const [requested, setView] = useState<ViewType>(() => locationView(loc));
+  const decisions = useDecisionNavigation(requested === "decisions");
+  const view = requested === "decisions" && !decisions.decisionsAvailable ? "all-issues" : requested;
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(() => (loc.kind === "ticket" ? loc.id : null));
   const [invalidTicketRef, setInvalid] = useState<boolean>(() => loc.kind === "invalid");
 
@@ -38,7 +50,7 @@ export function NavigationProvider({ children }: { children: React.ReactNode }) 
     setLoc(l);
     setSelectedNodeId(l.kind === "ticket" ? l.id : null);
     setInvalid(l.kind === "invalid");
-    setView(l.kind === "none" ? "all-issues" : "node-detail");
+    setView(locationView(l));
   }, []);
 
   // Rewrite the ?node alias to the canonical path; follow back/forward.
@@ -53,7 +65,7 @@ export function NavigationProvider({ children }: { children: React.ReactNode }) 
 
   const leaveTicket = useCallback(() => {
     setInvalid(false);
-    if (window.location.pathname.startsWith("/ticket/")) {
+    if (window.location.pathname.startsWith("/ticket/") || window.location.pathname === "/decisions") {
       window.history.pushState(null, "", deselectedPath(window.location.search));
     } else if (new URLSearchParams(window.location.search).has("node")) {
       // A rejected ?node alias is dropped from the address, other parameters kept.
@@ -62,12 +74,21 @@ export function NavigationProvider({ children }: { children: React.ReactNode }) 
   }, []);
 
   const navigateTo = useCallback((v: ViewType) => {
+    if (v === "decisions") {
+      if (!decisions.decisionsAvailable) return;
+      setSelectedNodeId(null);
+      setInvalid(false);
+      setView(v);
+      const target = "/decisions" + deselectedPath(window.location.search).slice(1);
+      if (target !== window.location.pathname + window.location.search) window.history.pushState(null, "", target);
+      return;
+    }
     setView(v);
     if (v !== "node-detail") {
       setSelectedNodeId(null);
       leaveTicket();
     }
-  }, [leaveTicket]);
+  }, [leaveTicket, decisions.decisionsAvailable]);
 
   const goBack = useCallback(() => {
     setView("all-issues");
@@ -91,7 +112,8 @@ export function NavigationProvider({ children }: { children: React.ReactNode }) 
   }, [goBack]);
 
   return (
-    <NavigationContext.Provider value={{ view, selectedNodeId, invalidTicketRef, navigateTo, selectNode, goBack }}>
+    <NavigationContext.Provider value={{ ...decisions, view, selectedNodeId, invalidTicketRef, navigateTo, selectNode, goBack }}>
+      {decisions.linkDropped && <p role="alert">{decisions.linkDropped}.</p>}
       {children}
     </NavigationContext.Provider>
   );

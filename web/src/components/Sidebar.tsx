@@ -12,7 +12,7 @@ interface SidebarProps {
  * Contains tree navigation, views, and filters.
  */
 export function Sidebar({ nodeStore, onClose }: SidebarProps) {
-  const { view, navigateTo, selectNode } = useNavigation();
+  const { view, navigateTo, selectNode, decisionsAvailable, decisionCount } = useNavigation();
 
   const treeItems = nodeStore.flatTree();
 
@@ -70,6 +70,15 @@ export function Sidebar({ nodeStore, onClose }: SidebarProps) {
           active={view === "kanban"}
           onClick={() => navigateTo("kanban")}
         />
+        {decisionsAvailable && (
+          <NavItem
+            icon={<AgentIcon />}
+            label="Decisions"
+            count={decisionCount}
+            active={view === "decisions"}
+            onClick={() => navigateTo("decisions")}
+          />
+        )}
         <NavItem
           icon={<StaleIcon />}
           label="Stale Board"
@@ -130,11 +139,13 @@ function SectionLabel({ children }: { children: React.ReactNode }) {
 function NavItem({
   icon,
   label,
+  count = 0,
   active = false,
   onClick,
 }: {
   icon: React.ReactNode;
   label: string;
+  count?: number;
   active?: boolean;
   onClick?: () => void;
 }) {
@@ -159,6 +170,8 @@ function NavItem({
         {icon}
       </span>
       {label}
+      {count > 0 && <span className="ml-auto text-xs px-1.5 rounded-full" aria-label={count + " waiting for your answer"}
+        style={{ backgroundColor: "var(--color-accent-muted)", color: "var(--color-text-primary)" }}>{count}</span>}
     </button>
   );
 }

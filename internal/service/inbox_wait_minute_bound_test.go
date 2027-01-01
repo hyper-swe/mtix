@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	idleMinute      = time.Minute
+	idleSpan        = time.Minute
 	smallBoardNodes = 10
 	largeBoardNodes = 2500
 )
@@ -98,12 +98,12 @@ func idleMinuteOnBoard(t *testing.T, nodes int, held bool) idleMinuteCounts {
 		began := time.Now()
 		var err error
 		if held {
-			_, err = svc.InboxReadWaitAfter(ctx, "w", after, idleMinute, InboxReadOptions{})
+			_, err = svc.InboxReadWaitAfter(ctx, "w", after, idleSpan, InboxReadOptions{})
 		} else {
-			_, err = svc.InboxReadWait(ctx, "w", idleMinute, InboxReadOptions{})
+			_, err = svc.InboxReadWait(ctx, "w", idleSpan, InboxReadOptions{})
 		}
 		require.NoError(t, err)
-		assert.Equal(t, idleMinute, time.Since(began), "the wait ran the whole simulated minute")
+		assert.Equal(t, idleSpan, time.Since(began), "the wait ran the whole simulated minute")
 	})
 	return idleMinuteCounts{lists: cs.lists.Load(), counts: cs.counts.Load(), tokens: ms.tokens.Load()}
 }

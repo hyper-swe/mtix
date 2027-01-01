@@ -17,8 +17,8 @@ func TestNextInboxWaitTick_Sequence_DoublesToCap(t *testing.T) {
 		in   time.Duration
 		want time.Duration
 	}{
-		{"zero rises to the minimum", 0, InboxWaitTickMin},
-		{"minimum doubles", InboxWaitTickMin, 500 * time.Millisecond},
+		{"zero rises to the minimum", 0, InboxWaitTickFirst},
+		{"minimum doubles", InboxWaitTickFirst, 500 * time.Millisecond},
 		{"500 ms doubles to the cap", 500 * time.Millisecond, InboxWaitTickMax},
 		{"cap holds", InboxWaitTickMax, InboxWaitTickMax},
 		{"above the cap is clamped", 10 * time.Second, InboxWaitTickMax},

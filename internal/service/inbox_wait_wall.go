@@ -187,7 +187,7 @@ func (s *InboxService) readFloor(last waitProbe) time.Duration {
 // (MTIX-245) is measured in ticks.
 func idleTick(last waitProbe, cur time.Duration) time.Duration {
 	if last.pending > 0 || !last.tokOK {
-		return sqlite.InboxWaitTickMin
+		return sqlite.InboxWaitTickFirst
 	}
 	return sqlite.NextInboxWaitTick(cur)
 }
@@ -212,9 +212,9 @@ func (s *InboxService) setTick(ticker *time.Ticker, d time.Duration) {
 // reports done=true with a nil error when the wait's own timeout passed on
 // either clock, or with the caller's cancellation as the error (MTIX-245,
 // FR-19.4). While nothing changes and no event is held, the tick backs off from
-// sqlite.InboxWaitTickMin to sqlite.InboxWaitTickMax (MTIX-339).
+// sqlite.InboxWaitTickFirst to sqlite.InboxWaitTickMax (MTIX-339).
 func (s *InboxService) parkUntilChange(ctx, waitCtx context.Context, ticker *time.Ticker, agent string, last waitProbe, win waitWindow, ws *waitState) (bool, error) {
-	step := sqlite.InboxWaitTickMin
+	step := sqlite.InboxWaitTickFirst
 	s.setTick(ticker, step)
 	for {
 		select {
@@ -238,7 +238,7 @@ func (s *InboxService) parkUntilChange(ctx, waitCtx context.Context, ticker *tim
 			s.setTick(ticker, step)
 			continue // nothing was committed: no query at all
 		}
-		step = sqlite.InboxWaitTickMin // a commit moved the token: look closely again
+		step = sqlite.InboxWaitTickFirst // a commit moved the token: look closely again
 		s.setTick(ticker, step)
 		cur := s.countInto(waitCtx, agent, waitProbe{tok: tok, tokOK: tokOK})
 		if !cur.ok || cur.pending != last.pending || cur.total != last.total {

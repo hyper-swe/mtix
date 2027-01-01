@@ -34,8 +34,8 @@ func (l *tickLog) add(d time.Duration) int {
 // wantResetSteps is the tick schedule of a wait that backs off to its cap and
 // is then put back to the minimum: 250 ms, 500 ms, 1 s, 250 ms, then 500 ms.
 var wantResetSteps = []time.Duration{
-	sqlite.InboxWaitTickMin, 2 * sqlite.InboxWaitTickMin, sqlite.InboxWaitTickMax,
-	sqlite.InboxWaitTickMin, 2 * sqlite.InboxWaitTickMin,
+	sqlite.InboxWaitTickFirst, 2 * sqlite.InboxWaitTickFirst, sqlite.InboxWaitTickMax,
+	sqlite.InboxWaitTickFirst, 2 * sqlite.InboxWaitTickFirst,
 }
 
 // requireTickerFollowedSteps asserts the schedule and that each tick arrived

@@ -24,8 +24,8 @@ func TestIdleTick_Conditions_MinimumWhenHeldOrNoToken(t *testing.T) {
 	}{
 		{"empty with token backs off", waitProbe{tokOK: true}, 250 * time.Millisecond, 500 * time.Millisecond},
 		{"empty with token stops at the cap", waitProbe{tokOK: true}, time.Second, time.Second},
-		{"held events keep the minimum", waitProbe{tokOK: true, pending: 1}, 500 * time.Millisecond, sqlite.InboxWaitTickMin},
-		{"no token keeps the minimum", waitProbe{}, 500 * time.Millisecond, sqlite.InboxWaitTickMin},
+		{"held events keep the minimum", waitProbe{tokOK: true, pending: 1}, 500 * time.Millisecond, sqlite.InboxWaitTickFirst},
+		{"no token keeps the minimum", waitProbe{}, 500 * time.Millisecond, sqlite.InboxWaitTickFirst},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

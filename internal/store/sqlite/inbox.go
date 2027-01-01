@@ -139,7 +139,7 @@ func (s *Store) InboxAckThrough(ctx context.Context, agentID string, seq int64) 
 // to feel instant to a parked worker. An idle wait backs off from it to
 // InboxWaitTickMax (MTIX-339) and runs no query while the change token is
 // unchanged.
-const inboxPollInterval = InboxWaitTickMin
+const inboxPollInterval = InboxWaitTickFirst
 
 // InboxWait first reads pending events using the caller context, then polls
 // without holding a transaction between queries (FR-19.4). The initial read

@@ -30,7 +30,7 @@ func TestInboxWait_TokenMovesAtBackoffCap_RestartsParkAtMinimumTick(t *testing.T
 	defer func() { require.NoError(t, writer.Close()) }()
 	reads := countWaitReads(s)
 	want := []time.Duration{
-		InboxWaitTickMin, 2 * InboxWaitTickMin, InboxWaitTickMax, InboxWaitTickMin, 2 * InboxWaitTickMin,
+		InboxWaitTickFirst, 2 * InboxWaitTickFirst, InboxWaitTickMax, InboxWaitTickFirst, 2 * InboxWaitTickFirst,
 	}
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())

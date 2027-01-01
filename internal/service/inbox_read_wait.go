@@ -15,7 +15,7 @@ import (
 
 // inboxReadPollInterval is the first tick of a policy-applying wait; an idle
 // wait backs off from it to sqlite.InboxWaitTickMax (MTIX-339).
-const inboxReadPollInterval = sqlite.InboxWaitTickMin
+const inboxReadPollInterval = sqlite.InboxWaitTickFirst
 
 func emptyInboxResult() InboxResult {
 	return InboxResult{Events: []InboxEvent{}, Held: InboxHeld{Reasons: []string{}}}

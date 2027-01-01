@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	idleMinute      = time.Minute
+	idleSpan        = time.Minute
 	smallBoardNodes = 10
 	largeBoardNodes = 2500
 )
@@ -76,12 +76,12 @@ func idleMinuteOnBoard(t *testing.T, nodes int, held bool) idleMinuteCounts {
 		began := time.Now()
 		var err error
 		if held {
-			_, err = s.InboxWaitAfter(context.Background(), "worker", after, idleMinute)
+			_, err = s.InboxWaitAfter(context.Background(), "worker", after, idleSpan)
 		} else {
-			_, err = s.InboxWait(context.Background(), "worker", idleMinute)
+			_, err = s.InboxWait(context.Background(), "worker", idleSpan)
 		}
 		require.NoError(t, err)
-		assert.Equal(t, idleMinute, time.Since(began), "the wait ran the whole simulated minute")
+		assert.Equal(t, idleSpan, time.Since(began), "the wait ran the whole simulated minute")
 	})
 	return idleMinuteCounts{reads: reads.Load(), stats: stats.Load()}
 }

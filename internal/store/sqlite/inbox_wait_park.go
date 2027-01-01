@@ -15,22 +15,22 @@ import (
 const inboxWaitSafetyFloor = time.Minute
 
 // The tick of a parked wait backs off while nothing changes (MTIX-339, FR-19.4):
-// it starts at InboxWaitTickMin and doubles per unchanged tick up to
+// it starts at InboxWaitTickFirst and doubles per unchanged tick up to
 // InboxWaitTickMax. The cap is the worst-case added wake latency of a new event,
 // so it stays well inside the documented two seconds (a commit is seen within
 // InboxWaitTickMax, then one read).
 const (
-	// InboxWaitTickMin is the first tick of a parked wait and the tick after any change.
-	InboxWaitTickMin = 250 * time.Millisecond
+	// InboxWaitTickFirst is the first tick of a parked wait and the tick after any change.
+	InboxWaitTickFirst = 250 * time.Millisecond
 	// InboxWaitTickMax is the longest tick of an idle parked wait.
 	InboxWaitTickMax = time.Second
 )
 
 // NextInboxWaitTick returns the tick after one more unchanged tick of length
-// cur: double it, never below InboxWaitTickMin and never above InboxWaitTickMax
+// cur: double it, never below InboxWaitTickFirst and never above InboxWaitTickMax
 // (MTIX-339, FR-19.4).
 func NextInboxWaitTick(cur time.Duration) time.Duration {
-	return min(max(cur*2, InboxWaitTickMin), InboxWaitTickMax)
+	return min(max(cur*2, InboxWaitTickFirst), InboxWaitTickMax)
 }
 
 // waitPark is the bookkeeping of one parked InboxWait (MTIX-328, FR-19.4): when
@@ -105,10 +105,10 @@ func (s *Store) setWaitTick(ticker *time.Ticker, d time.Duration) {
 // before the latest query (p.tok) or the safety floor since p.readAt has passed
 // (MTIX-328, FR-19.4). While the token is unchanged a tick runs no query. It
 // returns true when the wait's own window is spent. While the token stays
-// unchanged the ticker backs off from InboxWaitTickMin to InboxWaitTickMax
+// unchanged the ticker backs off from InboxWaitTickFirst to InboxWaitTickMax
 // (MTIX-339); a re-read restarts it at the minimum.
 func (s *Store) parkUntilMoved(ctx context.Context, ticker *time.Ticker, win waitWindow, p *waitPark) (spent bool, err error) {
-	step := InboxWaitTickMin
+	step := InboxWaitTickFirst
 	s.setWaitTick(ticker, step)
 	for {
 		select {
